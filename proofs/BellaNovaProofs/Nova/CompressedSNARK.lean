@@ -1,0 +1,1331 @@
+module
+
+public import BellaNova.Nova.CompressedSNARK
+public import BellaNovaProofs.Nova.CommitmentModel
+public import BellaNovaProofs.Nova.IPA
+public import BellaNovaProofs.Nova.IVC
+public import BellaNovaProofs.Nova.MLE
+public import BellaNovaProofs.Nova.PedersenBridge
+public import BellaNovaProofs.Nova.RelaxedNIFS
+public import BellaNovaProofs.Nova.Sumcheck
+
+/-!
+# Formal Verification of Nova `CompressedSNARK` (`BellaNova/Nova/CompressedSNARK.lean`)
+
+Formally verifies `CompressedSNARK` (`verify`, `verifyChecked`, `prove`, and Spartan/IPA
+completeness & soundness) over the Pallas/Vesta curve cycle (`docs/compressed-snark-design.md`
+§6, §9.1, §10.1 item 4, decision `D82`) with zero `sorry` and standard Lean axioms only.
+-/
+
+set_option experimental.vcgen true
+
+@[expose] public section
+
+namespace BellaNova.Nova
+
+open BellaNova BellaNova.Nova.ArrayLemmas
+open scoped Std.WP
+
+universe u
+
+/-! ## Section 1: Named Verification Specs (`Std.WP` `vcgen`) -/
+
+section VerifySpec
+
+private theorem triple_self_top {ε α : Type} (prog : Except ε α) :
+    Std.WP.Triple prog True (fun x => prog = .ok x) ⊤ :=
+  ⟨fun _ => by cases prog with | error _ => trivial | ok _ => rfl⟩
+
+private theorem triple_of_iff_top {ε : Type} {prog : Except ε Unit} {P : Prop}
+    (h : prog = .ok () ↔ P) : Std.WP.Triple prog True (fun _ => P) ⊤ :=
+  ⟨fun _ => by cases hp : prog with | error _ => trivial | ok u => cases u; exact h.mp hp⟩
+
+private theorem of_triple_top {ε α : Type} {prog : Except ε α} {Q : α → Prop} {v : α}
+    (ht : Std.WP.Triple prog True Q ⊤) (h : prog = .ok v) : Q v := by
+  rw [h] at ht; exact ht.1 trivial
+
+/-- Named specification structure for `CompressedSNARK.validateIVCHeader`. -/
+structure IVCHeaderProp {arity : Nat} (ppDigest : PPDigest) (numSteps : Nat)
+    (z0 zi : Vector VestaFp arity) (rU1 : Pallas.RelaxedR1CSInstance)
+    (rU2 : Vesta.RelaxedR1CSInstance) (l_u2 : Vesta.R1CSInstance)
+    (ri1 : VestaFp) (ri2 : PallasFp) : Prop where
+  step_pos : 0 < numSteps
+  noWrap : numSteps * 2 ^ nifsChallBits < min Pasta.p Pasta.q
+  l_u2_x_size : l_u2.x.size = 2
+  rU1_x_size : rU1.x.size = 2
+  rU2_x_size : rU2.x.size = 2
+  rU1_u_lt : rU1.u.toNat < Pasta.p
+  rU2_u_noWrap : rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q
+  rU1_commW_onCurve : rU1.commW.isOnCurve = true
+  rU1_commE_onCurve : rU1.commE.isOnCurve = true
+  rU2_commW_onCurve : rU2.commW.isOnCurve = true
+  rU2_commE_onCurve : rU2.commE.isOnCurve = true
+  l_u2_commW_onCurve : l_u2.commW.isOnCurve = true
+  hash_primary : (l_u2.x.getD 0 0).toNat =
+    (ivcHashPrimary ppDigest.primary numSteps z0 zi rU2.toCycleInstance ri1).toNat
+  hash_secondary : l_u2.x.getD 1 0 =
+    ivcHashSecondary ppDigest.secondary numSteps rU1.toCycleInstance ri2
+
+/-- Exact iff characterization of `CompressedSNARK.validateIVCHeader` (via `Std.WP` `vcgen`). -/
+theorem CompressedSNARK.validateIVCHeader_eq_ok_iff {arity : Nat}
+    (ppDigest : PPDigest) (numSteps : Nat) (z0 zi : Vector VestaFp arity)
+    (rU1 : Pallas.RelaxedR1CSInstance) (rU2 : Vesta.RelaxedR1CSInstance)
+    (l_u2 : Vesta.R1CSInstance) (ri1 : VestaFp) (ri2 : PallasFp) :
+    CompressedSNARK.validateIVCHeader ppDigest numSteps z0 zi rU1 rU2 l_u2 ri1 ri2 = .ok () ↔
+      IVCHeaderProp ppDigest numSteps z0 zi rU1 rU2 l_u2 ri1 ri2 := by
+  have hbang0 : l_u2.x[0]! = l_u2.x.getD 0 0 := getElemBang_eq_getD_zero (F := PallasFp) rfl l_u2.x 0
+  have hbang1 : l_u2.x[1]! = l_u2.x.getD 1 0 := getElemBang_eq_getD_zero (F := PallasFp) rfl l_u2.x 1
+  refine except_eq_ok_iff_of_triples
+    (prog := CompressedSNARK.validateIVCHeader ppDigest numSteps z0 zi rU1 rU2 l_u2 ri1 ri2)
+    (Q := fun _ => IVCHeaderProp ppDigest numSteps z0 zi rU1 rU2 l_u2 ri1 ri2) ?_ ?_ ()
+  · unfold CompressedSNARK.validateIVCHeader; rw [hbang0, hbang1]; vcgen
+    all_goals simp +zetaDelta only [Bool.not_eq_true', Bool.or_eq_true, bne_iff_ne, beq_iff_eq,
+      Bool.not_eq_false, Classical.not_not, not_or, not_le] at *
+    all_goals first
+      | trivial
+      | (rcases ‹rU1.x.size = 2 ∧ rU2.x.size = 2› with ⟨hr1, hr2⟩
+         exact ⟨by omega, ‹_›, ‹_›, hr1, hr2, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›⟩)
+  · intro _ h; rcases h with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14⟩
+    unfold CompressedSNARK.validateIVCHeader; rw [hbang0, hbang1]; vcgen
+    all_goals simp_all +zetaDelta
+    all_goals omega
+
+/-- Bridging helper: an `IVCHeaderProp` with valid extracted witnesses satisfies `IVCVerifyProp`. -/
+theorem IVCHeaderProp.to_IVCVerifyProp {arity : Nat} {UserH : Type}
+    {pp : PublicParams arity UserH} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    {rU1 : Pallas.RelaxedR1CSInstance} {rU2 : Vesta.RelaxedR1CSInstance}
+    {l_u2 : Vesta.R1CSInstance} {ri1 : VestaFp} {ri2 : PallasFp}
+    (hdr : IVCHeaderProp pp.digest numSteps z0 zi rU1 rU2 l_u2 ri1 ri2)
+    (rW1 : RelaxedR1CSWitness VestaFp) (rW2 : RelaxedR1CSWitness PallasFp) (l_w2 : R1CSWitness PallasFp)
+    (hs1 : Pallas.isSatRelaxed pp.shapePrimary pp.ckPrimary rU1 rW1 = true)
+    (hs2 : Vesta.isSatRelaxed pp.shapeSecondary pp.ckSecondary rU2 rW2 = true)
+    (hs3 : Vesta.isSat pp.shapeSecondary pp.ckSecondary l_u2 l_w2 = true) :
+    IVCVerifyProp pp { rU1, rW1, rU2, rW2, l_u2, l_w2, z0, zi, i := numSteps, ri1, ri2 } numSteps z0 :=
+  ⟨hdr.step_pos, hdr.noWrap, rfl, rfl, hdr.l_u2_x_size, hdr.rU1_x_size, hdr.rU2_x_size,
+    hdr.rU1_u_lt, hdr.rU1_commW_onCurve, hdr.rU1_commE_onCurve, hdr.rU2_commW_onCurve,
+    hdr.rU2_commE_onCurve, hdr.l_u2_commW_onCurve, hdr.hash_primary, hdr.hash_secondary, hs1, hs2, hs3⟩
+
+/-- Named specification structure for `CompressedSNARK.verify pp proof numSteps z0`. -/
+structure CompressedVerifyProp {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (proof : CompressedSNARK arity)
+    (numSteps : Nat) (z0 : Vector VestaFp arity) : Prop where
+  header : IVCHeaderProp pp.digest numSteps z0 proof.zi
+    proof.rU1 proof.rU2 proof.l_u2 proof.ri1 proof.ri2
+  commT_onCurve : proof.nifsU2.commT.isOnCurve = true
+  nifs_and_branches :
+    let trBase := CompressedSNARK.initTranscript pp.digest numSteps z0 proof.zi
+      proof.rU1 proof.rU2 proof.l_u2 proof.nifsU2 proof.ri1 proof.ri2
+    let trPrim := trBase.absorbU64 "curve_branch" 0
+    let trSec := trBase.absorbU64 "curve_branch" 1
+    ∃ rU2',
+      Vesta.NIFS.verify pp.digest.primary proof.rU2 proof.l_u2 proof.nifsU2 = .ok rU2' ∧
+      (∃ u1Star trP1 trP2,
+        Pallas.RelaxedNIFS.verify trPrim proof.rU1 proof.zkFoldPrimary = .ok (u1Star, trP1) ∧
+        Pallas.RelaxedR1CSSNARK.verify pp.shapePrimary pp.ckPrimary trP1 u1Star proof.snarkPrimary = .ok trP2) ∧
+      (∃ u2Star trS1 trS2,
+        Vesta.RelaxedNIFS.verify trSec rU2' proof.zkFoldSecondary = .ok (u2Star, trS1) ∧
+        Vesta.RelaxedR1CSSNARK.verify pp.shapeSecondary pp.ckSecondary trS1 u2Star proof.snarkSecondary = .ok trS2)
+
+namespace CompressedSNARK
+
+/-- Exact iff characterization of `CompressedSNARK.verify` (via `Std.WP` `vcgen`). -/
+theorem verify_eq_ok_iff {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (proof : CompressedSNARK arity)
+    (numSteps : Nat) (z0 : Vector VestaFp arity) (out : Vector VestaFp arity) :
+    verify pp proof numSteps z0 = .ok out ↔
+      CompressedVerifyProp pp proof numSteps z0 ∧ out = proof.zi := by
+  have hPrimTask : ∀ tp : ByteTranscript,
+      (Task.spawn fun _ => do
+        let (u1Star, trP1) ← Pallas.RelaxedNIFS.verify tp proof.rU1 proof.zkFoldPrimary
+        let _ ← Pallas.RelaxedR1CSSNARK.verify pp.shapePrimary pp.ckPrimary trP1 u1Star proof.snarkPrimary
+        pure ()).get =
+      (do
+        let (u1Star, trP1) ← Pallas.RelaxedNIFS.verify tp proof.rU1 proof.zkFoldPrimary
+        let _ ← Pallas.RelaxedR1CSSNARK.verify pp.shapePrimary pp.ckPrimary trP1 u1Star proof.snarkPrimary
+        pure ()) := fun _ => rfl
+  constructor
+  · refine of_triple_top (Q := fun v => CompressedVerifyProp pp proof numSteps z0 ∧ v = proof.zi) ?_
+    have hHdrSpec := triple_of_iff_top (validateIVCHeader_eq_ok_iff pp.digest numSteps z0 proof.zi
+      proof.rU1 proof.rU2 proof.l_u2 proof.ri1 proof.ri2)
+    have hNifsSpec := triple_self_top (Vesta.NIFS.verify pp.digest.primary proof.rU2 proof.l_u2 proof.nifsU2)
+    have hRN1Spec := fun tp => triple_self_top (Pallas.RelaxedNIFS.verify tp proof.rU1 proof.zkFoldPrimary)
+    have hSp1Spec := fun trP1 u1Star =>
+      triple_self_top (Pallas.RelaxedR1CSSNARK.verify pp.shapePrimary pp.ckPrimary trP1 u1Star proof.snarkPrimary)
+    have hRN2Spec := fun ts rU2' => triple_self_top (Vesta.RelaxedNIFS.verify ts rU2' proof.zkFoldSecondary)
+    have hSp2Spec := fun trS1 u2Star =>
+      triple_self_top (Vesta.RelaxedR1CSSNARK.verify pp.shapeSecondary pp.ckSecondary trS1 u2Star proof.snarkSecondary)
+    unfold verify; simp only [hPrimTask]
+    vcgen [hHdrSpec, hNifsSpec, hRN1Spec, hSp1Spec, hRN2Spec, hSp2Spec]
+    all_goals simp +zetaDelta only [Bool.not_eq_true', Bool.not_eq_false] at *
+    all_goals first
+      | trivial
+      | exact ⟨‹_›, ‹_›, ⟨_, ‹_›, ⟨_, _, _, ‹_›, ‹_›⟩, ⟨_, _, _, ‹_›, ‹_›⟩⟩⟩
+  · rintro ⟨⟨hHdrProp, hcT, rU2', hNifs, ⟨u1Star, trP1, trP2, hRN1, hSp1⟩,
+      ⟨u2Star, trS1, trS2, hRN2, hSp2⟩⟩, rfl⟩
+    unfold verify; simp only [hPrimTask]
+    rw [(validateIVCHeader_eq_ok_iff ..).mpr hHdrProp]
+    dsimp only [bind, Except.bind, pure, Except.pure]
+    simp only [hcT, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    rw [hNifs]; dsimp only
+    rw [hRN1]; dsimp only; rw [hSp1]; dsimp only
+    rw [hRN2]; dsimp only; rw [hSp2]
+
+/-- Exact iff characterization of `CompressedSNARK.verifyChecked`. -/
+theorem verifyChecked_eq_ok_iff {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (proof : CompressedSNARK arity)
+    (numSteps : Nat) (z0 : Vector VestaFp arity) (out : Vector VestaFp arity) :
+    verifyChecked pp proof numSteps z0 = .ok out ↔
+      pp.isValidForCompression = true ∧ CompressedVerifyProp pp proof numSteps z0 ∧ out = proof.zi := by
+  unfold verifyChecked
+  cases hv : pp.isValidForCompression
+  · simp [throw, throwThe, MonadExceptOf.throw, except_error_bind]
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, true_and]
+    exact verify_eq_ok_iff pp proof numSteps z0 out
+
+end CompressedSNARK
+
+/-- Named specification structure for `SpartanCore.verifyWith`. -/
+structure SpartanVerifySpec {Affine Jacobian Scalar CK Inst : Type}
+    [PrimeField Scalar] [TranscriptField Scalar]
+    (ops : SpartanOps Affine Jacobian Scalar CK Inst) (side : String)
+    (shape : R1CSShape Scalar) (ck : CK) (tr : ByteTranscript)
+    (U : Inst) (proof : RelaxedR1CSSNARK Affine Scalar) (trOut : ByteTranscript) : Prop where
+  shape_wf : shape.isWellFormed = true
+  x_size : (ops.instX U).size = shape.numPub
+  ck_size : shape.ipaKeySize ≤ ops.ckGensSize ck
+  commW_onCurve : ops.ipaOps.affineIsOnCurve (ops.instCommW U) = true
+  commE_onCurve : ops.ipaOps.affineIsOnCurve (ops.instCommE U) = true
+  stages :
+    let tr0 := SpartanCore.initTranscript ops shape tr U
+    let u := ops.instU U
+    let x := ops.instX U
+    ∃ rX tr2' r'Y tr4' rU tr6',
+      SpartanCore.verifyOuterStage ops side shape tr0 u proof = .ok (rX, tr2') ∧
+      SpartanCore.verifyInnerStage side shape tr2' u x rX proof = .ok (r'Y, tr4') ∧
+      SpartanCore.verifyBatchStage side shape tr4' rX r'Y proof = .ok (rU, tr6') ∧
+      SpartanCore.verifyIPAStage ops ck tr6' U rU proof = .ok trOut
+
+/-- Exact iff characterization of `SpartanCore.checkVerifyInputs` (via `Std.WP` `vcgen`). -/
+theorem SpartanCore.checkVerifyInputs_eq_ok_iff {Affine Jacobian Scalar CK Inst : Type}
+    [Zero Scalar] (ops : SpartanOps Affine Jacobian Scalar CK Inst) (side : String)
+    (shape : R1CSShape Scalar) (ck : CK) (U : Inst) :
+    SpartanCore.checkVerifyInputs ops side shape ck U = .ok () ↔
+      shape.isWellFormed = true ∧ (ops.instX U).size = shape.numPub ∧
+      shape.ipaKeySize ≤ ops.ckGensSize ck ∧
+      ops.ipaOps.affineIsOnCurve (ops.instCommW U) = true ∧
+      ops.ipaOps.affineIsOnCurve (ops.instCommE U) = true := by
+  refine except_eq_ok_iff_of_triples
+    (prog := SpartanCore.checkVerifyInputs ops side shape ck U)
+    (Q := fun _ => shape.isWellFormed = true ∧ (ops.instX U).size = shape.numPub ∧
+      shape.ipaKeySize ≤ ops.ckGensSize ck ∧
+      ops.ipaOps.affineIsOnCurve (ops.instCommW U) = true ∧
+      ops.ipaOps.affineIsOnCurve (ops.instCommE U) = true) ?_ ?_ ()
+  · unfold SpartanCore.checkVerifyInputs; vcgen
+    all_goals simp +zetaDelta only [Bool.not_eq_true', bne_iff_ne, Bool.not_eq_false,
+      Classical.not_not, not_lt] at *
+    all_goals trivial
+  · rintro _ ⟨h1, h2, h3, h4, h5⟩; unfold SpartanCore.checkVerifyInputs; vcgen
+    all_goals simp_all +zetaDelta
+    omega
+
+/-- Exact iff characterization of `SpartanCore.verifyWith` via `SpartanVerifySpec` (`Std.WP` `vcgen`). -/
+theorem SpartanCore.verifyWith_spec_iff {Affine Jacobian Scalar CK Inst : Type}
+    [PrimeField Scalar] [TranscriptField Scalar]
+    (ops : SpartanOps Affine Jacobian Scalar CK Inst) (side : String)
+    (shape : R1CSShape Scalar) (ck : CK) (tr : ByteTranscript)
+    (U : Inst) (proof : RelaxedR1CSSNARK Affine Scalar) (trOut : ByteTranscript) :
+    SpartanCore.verifyWith ops side shape ck tr U proof = .ok trOut ↔
+      SpartanVerifySpec ops side shape ck tr U proof trOut := by
+  constructor
+  · refine of_triple_top (Q := fun v => SpartanVerifySpec ops side shape ck tr U proof v) ?_
+    have hChk := triple_of_iff_top (SpartanCore.checkVerifyInputs_eq_ok_iff ops side shape ck U)
+    have hOut := fun t u' => triple_self_top (SpartanCore.verifyOuterStage ops side shape t u' proof)
+    have hIn := fun tr2' u' x' rX => triple_self_top (SpartanCore.verifyInnerStage side shape tr2' u' x' rX proof)
+    have hBat := fun tr4' rX r'Y => triple_self_top (SpartanCore.verifyBatchStage side shape tr4' rX r'Y proof)
+    have hIpa := fun tr6' rU => triple_self_top (SpartanCore.verifyIPAStage ops ck tr6' U rU proof)
+    unfold SpartanCore.verifyWith
+    vcgen [hChk, hOut, hIn, hBat, hIpa]
+    rcases ‹shape.isWellFormed = true ∧ _› with ⟨h1, h2, h3, h4, h5⟩
+    exact ⟨h1, h2, h3, h4, h5, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›⟩
+  · rintro ⟨h1, h2, h3, h4, h5, rX, tr2', r'Y, tr4', rU, tr6', hOut, hIn, hBat, hIpa⟩
+    unfold SpartanCore.verifyWith
+    rw [(SpartanCore.checkVerifyInputs_eq_ok_iff ..).mpr ⟨h1, h2, h3, h4, h5⟩]
+    dsimp only [bind, Except.bind]
+    rw [hOut]; dsimp only; rw [hIn]; dsimp only; rw [hBat]; dsimp only; exact hIpa
+
+end VerifySpec
+
+/-! ## Section 2: Constructive Algebraic Soundness (`RelaxedR1CSSNARKExtractor` + `unwindIVCPadded`) -/
+
+section Soundness
+
+/-- Witness extractor for `Pallas.RelaxedR1CSSNARK` (`AUD-40`, padded length `shape.ipaKeySize`). -/
+structure Pallas.RelaxedR1CSSNARK.Extractor
+    (shape : R1CSShape VestaFp) (ck : BellaNova.Pallas.GeneratorParams) : Type where
+  extract :
+    ∀ (tr tr' : ByteTranscript) (U : Pallas.RelaxedR1CSInstance)
+      (proof : RelaxedR1CSSNARK BellaNova.Pallas.Affine VestaFp),
+      Pallas.RelaxedR1CSSNARK.verify shape ck tr U proof = .ok tr' →
+      { W : RelaxedR1CSWitness VestaFp // Pallas.isSatRelaxedPadded shape ck U W }
+
+/-- Witness extractor for `Vesta.RelaxedR1CSSNARK` (`AUD-40`, padded length `shape.ipaKeySize`). -/
+structure Vesta.RelaxedR1CSSNARK.Extractor
+    (shape : R1CSShape PallasFp) (ck : BellaNova.Vesta.GeneratorParams) : Type where
+  extract :
+    ∀ (tr tr' : ByteTranscript) (U : Vesta.RelaxedR1CSInstance)
+      (proof : RelaxedR1CSSNARK BellaNova.Vesta.Affine PallasFp),
+      Vesta.RelaxedR1CSSNARK.verify shape ck tr U proof = .ok tr' →
+      { W : RelaxedR1CSWitness PallasFp // Vesta.isSatRelaxedPadded shape ck U W }
+
+/-- Witness extractor for `Pallas.RelaxedNIFS` (`AUD-40`, padded length `shape.ipaKeySize`). -/
+structure Pallas.RelaxedNIFS.Extractor
+    (shape : R1CSShape VestaFp) (ck : BellaNova.Pallas.GeneratorParams) : Type where
+  extract :
+    ∀ (tr tr' : ByteTranscript) (U1 UStar : Pallas.RelaxedR1CSInstance)
+      (proof : RelaxedNIFSProof Pallas.RelaxedR1CSInstance BellaNova.Pallas.Affine)
+      (WStar : RelaxedR1CSWitness VestaFp),
+      Pallas.RelaxedNIFS.verify tr U1 proof = .ok (UStar, tr') →
+      Pallas.isSatRelaxedPadded shape ck UStar WStar →
+      { res : RelaxedR1CSWitness VestaFp × RelaxedR1CSWitness VestaFp //
+        Pallas.isSatRelaxedPadded shape ck U1 res.1 ∧
+        Pallas.isSatRelaxedPadded shape ck proof.U2 res.2 }
+
+/-- Witness extractor for `Vesta.RelaxedNIFS` (`AUD-40`, padded length `shape.ipaKeySize`). -/
+structure Vesta.RelaxedNIFS.Extractor
+    (shape : R1CSShape PallasFp) (ck : BellaNova.Vesta.GeneratorParams) : Type where
+  extract :
+    ∀ (tr tr' : ByteTranscript) (U1 UStar : Vesta.RelaxedR1CSInstance)
+      (proof : RelaxedNIFSProof Vesta.RelaxedR1CSInstance BellaNova.Vesta.Affine)
+      (WStar : RelaxedR1CSWitness PallasFp),
+      Vesta.RelaxedNIFS.verify tr U1 proof = .ok (UStar, tr') →
+      Vesta.isSatRelaxedPadded shape ck UStar WStar →
+      { res : RelaxedR1CSWitness PallasFp × RelaxedR1CSWitness PallasFp //
+        Vesta.isSatRelaxedPadded shape ck U1 res.1 ∧
+        Vesta.isSatRelaxedPadded shape ck proof.U2 res.2 }
+
+/-- Combined Spartan + ZK-IPA + `RelaxedNIFS` padded extractor bundle scoped to `pp` (`AUD-40`). -/
+structure RelaxedR1CSSNARKExtractor {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) : Type where
+  primarySNARK : Pallas.RelaxedR1CSSNARK.Extractor pp.shapePrimary pp.ckPrimary
+  secondarySNARK : Vesta.RelaxedR1CSSNARK.Extractor pp.shapeSecondary pp.ckSecondary
+  primaryRelaxedNIFS : Pallas.RelaxedNIFS.Extractor pp.shapePrimary pp.ckPrimary
+  secondaryRelaxedNIFS : Vesta.RelaxedNIFS.Extractor pp.shapeSecondary pp.ckSecondary
+
+/-- Concrete generator-level non-vacuity corollary (`AUD-40`, Pallas). -/
+theorem Pallas.isSatRelaxedPadded_slack_nonvacuous_of_generators
+    (shape : R1CSShape VestaFp) (ck : BellaNova.Pallas.GeneratorParams)
+    (hPacked : ck.isValidPackedBases = true)
+    (hGens : ∀ (i : Nat) (hi : i < ck.gens.size), ck.gens[i].isOnCurve = true)
+    (hH : ck.h.isOnCurve = true) (hUS : ck.gens.size * 64 < USize.size)
+    (hOrd : ∀ (P : BellaNova.Pallas.Affine) (hP : P.isOnCurve = true), Pasta.q • P.toWeierstrass hP = 0)
+    (hwf : shape.isWellFormed = true) (hPub : shape.numPub = 2)
+    (hSlack : shape.numAux < shape.ipaKeySize) (hck : shape.ipaKeySize ≤ ck.gens.size) :
+    ∃ W : RelaxedR1CSWitness VestaFp,
+      Pallas.isSatRelaxedPadded shape ck
+        { commW := ck.gens[shape.numAux]'(Nat.lt_of_lt_of_le hSlack hck),
+          commE := .inf, u := 0, x := #[0, 0] } W :=
+  Pallas.isSatRelaxedPadded_slack_nonvacuous
+    (Pallas.mkPedersenHomomorphic ck hPacked hGens hH hUS hOrd) shape hwf hPub hSlack hck
+
+/-- Concrete generator-level non-vacuity corollary (`AUD-40`, Vesta). -/
+theorem Vesta.isSatRelaxedPadded_slack_nonvacuous_of_generators
+    (shape : R1CSShape PallasFp) (ck : BellaNova.Vesta.GeneratorParams)
+    (hPacked : ck.isValidPackedBases = true)
+    (hGens : ∀ (i : Nat) (hi : i < ck.gens.size), ck.gens[i].isOnCurve = true)
+    (hH : ck.h.isOnCurve = true) (hUS : ck.gens.size * 64 < USize.size)
+    (hOrd : ∀ (P : BellaNova.Vesta.Affine) (hP : P.isOnCurve = true), Pasta.p • P.toWeierstrass hP = 0)
+    (hwf : shape.isWellFormed = true) (hPub : shape.numPub = 2)
+    (hSlack : shape.numAux < shape.ipaKeySize) (hck : shape.ipaKeySize ≤ ck.gens.size) :
+    ∃ W : RelaxedR1CSWitness PallasFp,
+      Vesta.isSatRelaxedPadded shape ck
+        { commW := ck.gens[shape.numAux]'(Nat.lt_of_lt_of_le hSlack hck),
+          commE := .inf, u := 0, x := #[0, 0] } W :=
+  Vesta.isSatRelaxedPadded_slack_nonvacuous
+    (Vesta.mkPedersenHomomorphic ck hPacked hGens hH hUS hOrd) shape hwf hPub hSlack hck
+
+namespace CompressedSNARK
+
+/-- **Constructive inductive algebraic soundness of `CompressedSNARK.verify` (`AUD-40`)**:
+unwinds `u1Star → rU1` and `u2Star → rU2' → (rU2, l_u2)` into `unwindIVCPadded_sound`, producing
+either a `numSteps`-step `StepChain` or a concrete primary/secondary hash collision. -/
+noncomputable def verify_sound {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (extSNARK : RelaxedR1CSSNARKExtractor pp) (extNIFS : CompressedNIFSExtractor pp)
+    {proof : CompressedSNARK arity} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hver : verify pp proof numSteps z0 = .ok zi)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    SoundnessOutcome stepSpec.post numSteps z0 zi := by
+  have ⟨hvp, hzi⟩ := (verify_eq_ok_iff pp proof numSteps z0 zi).mp hver
+  subst hzi
+  let exceptGetOk : ∀ {ε α : Type} (e : Except ε α), (∃ x, e = .ok x) → { x : α // e = .ok x }
+    | _, _, .ok x, _ => ⟨x, rfl⟩
+    | _, _, .error _, h => False.elim (by rcases h with ⟨_, he⟩; cases he)
+  set trBase := initTranscript pp.digest numSteps z0 proof.zi
+    proof.rU1 proof.rU2 proof.l_u2 proof.nifsU2 proof.ri1 proof.ri2
+  set trPrim := trBase.absorbU64 "curve_branch" 0
+  set trSec := trBase.absorbU64 "curve_branch" 1
+  let ⟨rU2', hNifs⟩ := exceptGetOk (Vesta.NIFS.verify pp.digest.primary proof.rU2 proof.l_u2 proof.nifsU2)
+    (let ⟨r, h, _⟩ := hvp.nifs_and_branches; ⟨r, h⟩)
+  let ⟨⟨u1Star, trP1⟩, hRN1⟩ := exceptGetOk (Pallas.RelaxedNIFS.verify trPrim proof.rU1 proof.zkFoldPrimary)
+    (let ⟨_, _, ⟨u, t, _, h, _⟩, _⟩ := hvp.nifs_and_branches; ⟨(u, t), h⟩)
+  let ⟨trP2, hSp1⟩ := exceptGetOk
+    (Pallas.RelaxedR1CSSNARK.verify pp.shapePrimary pp.ckPrimary trP1 u1Star proof.snarkPrimary)
+    (by rcases hvp.nifs_and_branches with ⟨_, _, ⟨_, _, t2, hR, hS⟩, _⟩
+        rw [hRN1] at hR; cases hR; exact ⟨t2, hS⟩)
+  let ⟨⟨u2Star, trS1⟩, hRN2⟩ := exceptGetOk (Vesta.RelaxedNIFS.verify trSec rU2' proof.zkFoldSecondary)
+    (by rcases hvp.nifs_and_branches with ⟨_, hN, _, ⟨u, t, _, hR, _⟩⟩
+        rw [hNifs] at hN; cases hN; exact ⟨(u, t), hR⟩)
+  let ⟨trS2, hSp2⟩ := exceptGetOk
+    (Vesta.RelaxedR1CSSNARK.verify pp.shapeSecondary pp.ckSecondary trS1 u2Star proof.snarkSecondary)
+    (by rcases hvp.nifs_and_branches with ⟨_, hN, _, ⟨_, _, t2, hR, hS⟩⟩
+        rw [hNifs] at hN; cases hN; rw [hRN2] at hR; cases hR; exact ⟨t2, hS⟩)
+  let w1StarExt := extSNARK.primarySNARK.extract trP1 trP2 u1Star proof.snarkPrimary hSp1
+  let primExt := extSNARK.primaryRelaxedNIFS.extract trPrim trP1 proof.rU1 u1Star
+    proof.zkFoldPrimary w1StarExt.1 hRN1 w1StarExt.2
+  let w2StarExt := extSNARK.secondarySNARK.extract trS1 trS2 u2Star proof.snarkSecondary hSp2
+  let secExt := extSNARK.secondaryRelaxedNIFS.extract trSec trS1 rU2' u2Star
+    proof.zkFoldSecondary w2StarExt.1 hRN2 w2StarExt.2
+  obtain ⟨hpos, hnw, hL2X, hR1X, hR2X, hR1U, _, hR1OnW, hR1OnE, hR2OnW, hR2OnE, hL2On, hHash1, hHash2⟩ := hvp.header
+  let nifsRes := extNIFS.extractSecondary rU2' secExt.1.1
+    proof.rU2.toCycleInstance proof.l_u2.toCycleInstance proof.nifsU2.commT.toCurvePoint
+    secExt.2.1 (Vesta.onCurve_toCurvePoint hL2On) (Vesta.onCurve_toCurvePoint hvp.commT_onCurve)
+    (Vesta.toCycleInstanceWith_r1cs_x_canonical proof.l_u2)
+    (fun _ => (Vesta.NIFS.toCycleInstanceWith_of_verify_ok (arity := 2) hR2X hNifs).2.2.2.2)
+  have hExtS := nifsRes.2
+  have hR2Eq : nifsRes.1.1 = proof.rU2 := by
+    have h1 := Vesta.ofCycleInstance_toCycleInstanceWith_relaxed hExtS.2.1 hExtS.2.2.1 hExtS.2.2.2.1
+    have h2 := Vesta.ofCycleInstance_toCycleInstanceWith_relaxed hR2OnW hR2OnE hR2X
+    rw [← h1, show nifsRes.1.1.toCycleInstanceWith 2 = proof.rU2.toCycleInstanceWith 2 from hExtS.1, h2]
+  have hL2Eq : Vesta.R1CSInstance.ofCycleInstance proof.l_u2.toCycleInstance = proof.l_u2 :=
+    Vesta.ofCycleInstance_toCycleInstanceWith_r1cs hL2On hL2X
+  have hrW2 : Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary proof.rU2 nifsRes.1.2.1 :=
+    @Eq.subst _ (fun U => Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary U nifsRes.1.2.1) _ _ hR2Eq hExtS.2.2.2.2.1
+  have hl_w2 : Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary proof.l_u2 nifsRes.1.2.2 :=
+    @Eq.subst _ (fun U => Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary U nifsRes.1.2.2) _ _ hL2Eq hExtS.2.2.2.2.2
+  exact unwindIVCPadded_sound hComp hStep extNIFS
+    hpos hnw hL2X hR1X hR2X hR1U hR1OnW hR1OnE hR2OnW hR2OnE hL2On hHash1 hHash2
+    primExt.2.1 hrW2 hl_w2 hPre0 hPrePres
+
+/-- **Constructive inductive algebraic soundness of `CompressedSNARK.verify`** with individual extractors. -/
+noncomputable def verify_sound_of_extractors {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (extPrimSNARK : Pallas.RelaxedR1CSSNARK.Extractor pp.shapePrimary pp.ckPrimary)
+    (extSecSNARK : Vesta.RelaxedR1CSSNARK.Extractor pp.shapeSecondary pp.ckSecondary)
+    (extPrimRNIFS : Pallas.RelaxedNIFS.Extractor pp.shapePrimary pp.ckPrimary)
+    (extSecRNIFS : Vesta.RelaxedNIFS.Extractor pp.shapeSecondary pp.ckSecondary)
+    (extNIFS : CompressedNIFSExtractor pp)
+    {proof : CompressedSNARK arity} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hver : verify pp proof numSteps z0 = .ok zi)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    SoundnessOutcome stepSpec.post numSteps z0 zi :=
+  verify_sound hComp hStep ⟨extPrimSNARK, extSecSNARK, extPrimRNIFS, extSecRNIFS⟩ extNIFS
+    hver hPre0 hPrePres
+
+/-- **Constructive inductive algebraic soundness of `CompressedSNARK.verifyChecked` (`AUD-40`)**. -/
+noncomputable def verifyChecked_sound {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (extSNARK : RelaxedR1CSSNARKExtractor pp) (extNIFS : CompressedNIFSExtractor pp)
+    {proof : CompressedSNARK arity} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hver : verifyChecked pp proof numSteps z0 = .ok zi)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    SoundnessOutcome stepSpec.post numSteps z0 zi :=
+  let ⟨_, hvp, hzi⟩ := (verifyChecked_eq_ok_iff pp proof numSteps z0 zi).mp hver
+  verify_sound hComp hStep extSNARK extNIFS ((verify_eq_ok_iff ..).mpr ⟨hvp, hzi⟩) hPre0 hPrePres
+
+end CompressedSNARK
+
+end Soundness
+
+/-! ## Section 3: Algebraic, MLE, and Pedersen Helpers for Completeness -/
+
+section CompletenessHelpers
+
+private theorem log2_two_pow_cs (k : Nat) : Nat.log2 (2 ^ k) = k := by
+  rw [Nat.log2_eq_log_two]; exact Nat.log_pow (by decide) k
+
+private theorem usize_size_le_cs : USize.size ≤ 2 ^ 64 := by
+  cases System.Platform.numBits_eq <;> simp [USize.size, *]
+
+private theorem two_pow_lt_two_pow_iff {a b : Nat} : 2 ^ a ≤ 2 ^ b ↔ a ≤ b :=
+  Nat.pow_le_pow_iff_right (by decide : 1 < 2)
+
+/-- Power-of-two size and round inequalities for `R1CSShape.ipaKeySize` and `numRoundsK`. -/
+theorem R1CSShape.ipaKeySize_eq_pow2 {F : Type} (shape : R1CSShape F) :
+    shape.ipaKeySize = 2 ^ shape.numRoundsK ∧ shape.paddedCons ≤ shape.ipaKeySize ∧
+    shape.paddedVarsHalf ≤ shape.ipaKeySize ∧ 2 ≤ shape.ipaKeySize ∧
+    shape.numRoundsX ≤ shape.numRoundsK ∧ shape.numRoundsW ≤ shape.numRoundsK ∧
+    1 ≤ shape.numRoundsK := by
+  have hcons := shape.paddedCons_eq_pow2
+  have hvars := shape.paddedVarsHalf_eq_pow2
+  have hk_pow : shape.ipaKeySize = 2 ^ shape.numRoundsK := by
+    dsimp only [R1CSShape.ipaKeySize, R1CSShape.numRoundsK, log2Pow2]
+    rw [hcons.1, hvars.1]
+    by_cases hxw : shape.numRoundsX ≤ shape.numRoundsW
+    · rw [max_eq_right (two_pow_lt_two_pow_iff.mpr hxw), log2_two_pow_cs]
+    · rw [max_eq_left (two_pow_lt_two_pow_iff.mpr (Nat.le_of_not_le hxw)), log2_two_pow_cs]
+  have hpc_le := paddedCons_le_ipaKeySize shape
+  have hpv_le := paddedVarsHalf_le_ipaKeySize shape
+  have htwo_le := two_le_ipaKeySize shape
+  refine ⟨hk_pow, hpc_le, hpv_le, htwo_le,
+    two_pow_lt_two_pow_iff.mp (hcons.1 ▸ hk_pow ▸ hpc_le),
+    two_pow_lt_two_pow_iff.mp (hvars.1 ▸ hk_pow ▸ hpv_le), ?_⟩
+  by_contra hk0; have hkeq : shape.numRoundsK = 0 := by omega
+  rw [hkeq, Nat.pow_zero] at hk_pow; omega
+
+/-- `shape.numRoundsY ≥ 1` unconditionally (`numRoundsY = numRoundsW + 1`). -/
+theorem R1CSShape.numRoundsY_pos {F : Type} (shape : R1CSShape F) : 1 ≤ shape.numRoundsY := by
+  rw [R1CSShape.numRoundsY]; omega
+
+/-- Under `shape.ipaKeySize ≤ gensSize` and `gensSize * 64 < USize.size`, `shape.numRoundsK ≤ 57`. -/
+theorem R1CSShape.numRoundsK_le_of_mul_64_lt_USize {F : Type} (shape : R1CSShape F)
+    {gensSize : Nat} (hle : shape.ipaKeySize ≤ gensSize) (hUS : gensSize * 64 < USize.size) :
+    shape.numRoundsK ≤ 57 := by
+  have hk_pow := shape.ipaKeySize_eq_pow2.1
+  have hlt58 : 2 ^ shape.numRoundsK < 2 ^ 58 := by
+    have := usize_size_le_cs; omega
+  have := (Nat.pow_lt_pow_iff_right (by decide : 1 < 2)).mp hlt58
+  omega
+
+/-- `(MLE.liftPointMSB k r).size = k` when `r.size ≤ k`. -/
+theorem MLE.liftPointMSB_size {F : Type} [FieldModel F] (k : Nat) (r : Array F)
+    (hrk : r.size ≤ k) : (MLE.liftPointMSB k r).size = k := by
+  unfold MLE.liftPointMSB; split_ifs; · simp; omega
+  · omega
+
+/-- Entrywise specification of `MLE.padPow2Zero v m` for `i < m`. -/
+theorem MLE.padPow2Zero_getElem_eq_getD {F : Type} [FieldModel F] (v : Array F) (m : Nat)
+    {i : Nat} (hi : i < m) :
+    (MLE.padPow2Zero v m)[i]'(by rw [MLE.padPow2Zero_size]; exact lt_of_lt_of_le hi (le_max_right _ _)) =
+      v.getD i 0 := by
+  by_cases hiv : i < v.size
+  · rw [MLE.padPow2Zero_getElem_lt v m hiv]; simp [Array.getD, hiv]
+  · rw [MLE.padPow2Zero_getElem_ge v m (Nat.le_of_not_lt hiv) hi]; simp [Array.getD, hiv]
+
+/-- `MLE.eval (MLE.padPow2Zero v m) r = MLE.eval v r` whenever `v.size ≤ m ≤ 2 ^ r.size`. -/
+theorem MLE.eval_padPow2Zero_self {F : Type} [FieldModel F] (v r : Array F) (m : Nat)
+    (hv : v.size ≤ m) (hm : m ≤ 2 ^ r.size) :
+    MLE.eval (MLE.padPow2Zero v m) r = MLE.eval v r := by
+  have h := MLE.eval_padPow2Zero v r r.size m (le_trans hv hm) (le_refl _) hm
+  simpa [show MLE.liftPointMSB r.size r = r by unfold MLE.liftPointMSB; simp] using h
+
+/-- Linearity of `MLE.eval` under `vecAddScaled` when both vectors fit inside `2 ^ r.size`. -/
+theorem MLE.eval_vecAddScaled {F : Type} [FieldModel F] (a b r : Array F) (alpha : F)
+    (hab : a.size = b.size) (ha : a.size ≤ 2 ^ r.size) :
+    MLE.eval (vecAddScaled a b alpha) r = MLE.eval a r + alpha * MLE.eval b r := by
+  have hsz : (vecAddScaled a b alpha).size = a.size := by rw [vecAddScaled_size, ← hab, max_self]
+  have he_sz : (EqPoly.evals r).size = 2 ^ r.size := EqPoly.evals_size r
+  rw [MLE.eval_eq_dot_evals _ _ (hsz ▸ ha), MLE.eval_eq_dot_evals _ _ ha,
+    MLE.eval_eq_dot_evals _ _ (hab ▸ ha),
+    MLE.innerProd_eq_sum_range, MLE.innerProd_eq_sum_range, MLE.innerProd_eq_sum_range,
+    show min (vecAddScaled a b alpha).size (EqPoly.evals r).size = a.size by rw [hsz, he_sz]; exact min_eq_left ha,
+    show min a.size (EqPoly.evals r).size = a.size by rw [he_sz]; exact min_eq_left ha,
+    show min b.size (EqPoly.evals r).size = a.size by rw [← hab, he_sz]; exact min_eq_left ha,
+    Finset.mul_sum, ← Finset.sum_add_distrib]
+  exact Finset.sum_congr rfl fun i _ => by rw [vecAddScaled_getD a b alpha i]; ring
+
+/-! ### Generic & Specialized Pedersen Padding / Combining via `LawfulCommitmentCurve` -/
+
+private theorem generic_combineCommitments_vecAddScaled
+    {F Comm Jac CK StdInst RelInst G : Type}
+    [FieldModel F] [TranscriptField F] [AddCommGroup G]
+    [C : LawfulCommitmentCurve F Comm Jac CK StdInst RelInst G]
+    {shape : R1CSShape F} {ck : CK} (hKey : LawfulCommitmentKey (C := C) ck)
+    {U : RelInst} {W : RelaxedR1CSWitness F} (alpha : F)
+    (hsat : C.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ (C.ckGens ck).size) :
+    let kPow := shape.ipaKeySize
+    SpartanCore.combineCommitments C.ipaOps (C.rnifsOps.instCommW U) (C.rnifsOps.instCommE U) alpha =
+      C.commitBlindedAffine ck (vecAddScaled (MLE.padPow2Zero W.W kPow) (MLE.padPow2Zero W.E kPow) alpha)
+        (W.rW + alpha * W.rE) := by
+  dsimp only
+  rcases (CommitmentModel.isSatRelaxed_iff_satRelaxedAt hKey shape U W).mp hsat with
+    ⟨_, _, _, hW, hE, _, hcw, hce⟩
+  have hw_le : W.W.size ≤ shape.ipaKeySize := hW ▸ numAux_le_ipaKeySize shape
+  have he_le : W.E.size ≤ shape.ipaKeySize := hE ▸ numCons_le_ipaKeySize shape
+  have hwpad_sz : (MLE.padPow2Zero W.W shape.ipaKeySize).size = shape.ipaKeySize := by
+    rw [MLE.padPow2Zero_size, max_eq_right hw_le]
+  have hepad_sz : (MLE.padPow2Zero W.E shape.ipaKeySize).size = shape.ipaKeySize := by
+    rw [MLE.padPow2Zero_size, max_eq_right he_le]
+  rw [hcw, hce,
+    ← CommitmentModel.commitBlindedAffine_padPow2Zero hKey W.W shape.ipaKeySize W.rW hw_le hck,
+    ← CommitmentModel.commitBlindedAffine_padPow2Zero hKey W.E shape.ipaKeySize W.rE he_le hck]
+  exact CommitmentModel.combineCommitments_vecAddScaled hKey W.rW W.rE alpha
+    (hwpad_sz.trans hepad_sz.symm) (by rw [hwpad_sz]; exact hck)
+
+theorem Pallas.commitBlindedAffine_padPow2Zero {ck : BellaNova.Pallas.GeneratorParams} (hPed : Pallas.PedersenHomomorphic ck)
+    (v : Array VestaFp) (targetLen : Nat) (r : VestaFp) (hv : v.size ≤ targetLen) (ht : targetLen ≤ ck.gens.size) :
+    BellaNova.Pallas.commitBlindedAffine ck (MLE.padPow2Zero v targetLen) r = BellaNova.Pallas.commitBlindedAffine ck v r :=
+  CommitmentModel.commitBlindedAffine_padPow2Zero (C := instLawfulCommitmentCurvePallas) hPed v targetLen r hv ht
+
+theorem Vesta.commitBlindedAffine_padPow2Zero {ck : BellaNova.Vesta.GeneratorParams} (hPed : Vesta.PedersenHomomorphic ck)
+    (v : Array PallasFp) (targetLen : Nat) (r : PallasFp) (hv : v.size ≤ targetLen) (ht : targetLen ≤ ck.gens.size) :
+    BellaNova.Vesta.commitBlindedAffine ck (MLE.padPow2Zero v targetLen) r = BellaNova.Vesta.commitBlindedAffine ck v r :=
+  CommitmentModel.commitBlindedAffine_padPow2Zero (C := instLawfulCommitmentCurveVesta) hPed v targetLen r hv ht
+
+theorem Pallas.combineCommitments_spec (P Q : BellaNova.Pallas.Affine) (alpha : VestaFp) (hP : P.isOnCurve = true) (hQ : Q.isOnCurve = true) :
+    let c := SpartanCore.combineCommitments Pallas.IPA.ops P Q alpha
+    c.isOnCurve = true ∧ Pallas.toMathlib c = Pallas.toMathlib P + alpha.toNat • Pallas.toMathlib Q :=
+  CommitmentModel.combineCommitments_spec (C := instLawfulCommitmentCurvePallas) P Q alpha hP hQ
+
+theorem Vesta.combineCommitments_spec (P Q : BellaNova.Vesta.Affine) (alpha : PallasFp) (hP : P.isOnCurve = true) (hQ : Q.isOnCurve = true) :
+    let c := SpartanCore.combineCommitments Vesta.IPA.ops P Q alpha
+    c.isOnCurve = true ∧ Vesta.toMathlib c = Vesta.toMathlib P + alpha.toNat • Vesta.toMathlib Q :=
+  CommitmentModel.combineCommitments_spec (C := instLawfulCommitmentCurveVesta) P Q alpha hP hQ
+
+theorem Pallas.combineCommitments_vecAddScaled {shape : R1CSShape VestaFp} {ck : BellaNova.Pallas.GeneratorParams}
+    (hPed : Pallas.PedersenHomomorphic ck) {U : Pallas.RelaxedR1CSInstance} {W : RelaxedR1CSWitness VestaFp} (alpha : VestaFp)
+    (hsat : Pallas.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ ck.gens.size) :
+    let kPow := shape.ipaKeySize; let wPadK := MLE.padPow2Zero W.W kPow; let ePadK := MLE.padPow2Zero W.E kPow
+    SpartanCore.combineCommitments Pallas.IPA.ops U.commW U.commE alpha =
+      BellaNova.Pallas.commitBlindedAffine ck (vecAddScaled wPadK ePadK alpha) (W.rW + alpha * W.rE) :=
+  generic_combineCommitments_vecAddScaled (C := instLawfulCommitmentCurvePallas) hPed alpha hsat hck
+
+theorem Vesta.combineCommitments_vecAddScaled {shape : R1CSShape PallasFp} {ck : BellaNova.Vesta.GeneratorParams}
+    (hPed : Vesta.PedersenHomomorphic ck) {U : Vesta.RelaxedR1CSInstance} {W : RelaxedR1CSWitness PallasFp} (alpha : PallasFp)
+    (hsat : Vesta.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ ck.gens.size) :
+    let kPow := shape.ipaKeySize; let wPadK := MLE.padPow2Zero W.W kPow; let ePadK := MLE.padPow2Zero W.E kPow
+    SpartanCore.combineCommitments Vesta.IPA.ops U.commW U.commE alpha =
+      BellaNova.Vesta.commitBlindedAffine ck (vecAddScaled wPadK ePadK alpha) (W.rW + alpha * W.rE) :=
+  generic_combineCommitments_vecAddScaled (C := instLawfulCommitmentCurveVesta) hPed alpha hsat hck
+
+/-- A `RandomRelaxedSeed` is valid for `shape` iff empty-zero or matching `shape`'s lengths. -/
+def RandomRelaxedSeed.ValidFor {F : Type} [PrimeField F]
+    (rnd : RandomRelaxedSeed F) (shape : R1CSShape F) : Prop :=
+  (rnd.W.isEmpty && rnd.x.isEmpty && rnd.u == 0 && rnd.rW == 0 && rnd.rE == 0 && rnd.rT == 0) = true ∨
+    (rnd.W.size = shape.numAux ∧ rnd.x.size = shape.numPub)
+
+/-- `CompressRandomness` is valid for `(shapePrim, shapeSec)` iff both seeds are valid. -/
+def CompressRandomness.ValidFor (rand : CompressRandomness)
+    (shapePrim : R1CSShape VestaFp) (shapeSec : R1CSShape PallasFp) : Prop :=
+  RandomRelaxedSeed.ValidFor rand.randPrim shapePrim ∧
+    RandomRelaxedSeed.ValidFor rand.randSec shapeSec
+
+theorem CompressRandomness.ValidFor_zero
+    (shapePrim : R1CSShape VestaFp) (shapeSec : R1CSShape PallasFp) :
+    CompressRandomness.ValidFor CompressRandomness.zero shapePrim shapeSec :=
+  ⟨Or.inl (by decide), Or.inl (by decide)⟩
+
+theorem SeededRNG.nextArrayWith_size {F : Type}
+    (modLimbs : BellaNova.Limbs4) (ofCanonical : BellaNova.Limbs4 → F) (fallback : F)
+    (rng : SeededRNG) (n : Nat) :
+    (SeededRNG.nextArrayWith modLimbs ofCanonical fallback rng n).1.size = n := by
+  unfold SeededRNG.nextArrayWith
+  simpa using sampleArrayFromBase_size modLimbs ofCanonical fallback
+    (expandSeedBase seededRngExpandDomainTag rng.seed) rng.counter n
+
+theorem SeededRNG.nextVestaArray_size (rng : SeededRNG) (n : Nat) :
+    (rng.nextVestaArray n).1.size = n :=
+  SeededRNG.nextArrayWith_size Pasta.qLimbs vestaOfCanonicalLimbs4 VestaFp.zero rng n
+
+theorem SeededRNG.nextPallasArray_size (rng : SeededRNG) (n : Nat) :
+    (rng.nextPallasArray n).1.size = n :=
+  SeededRNG.nextArrayWith_size Pasta.pLimbs pallasOfCanonicalLimbs4 PallasFp.zero rng n
+
+theorem RandomRelaxedSeed.sampleVesta_validFor (rng : SeededRNG) (shape : R1CSShape VestaFp) :
+    RandomRelaxedSeed.ValidFor (RandomRelaxedSeed.sampleVesta rng shape.numAux shape.numPub).1 shape :=
+  Or.inr ⟨by unfold RandomRelaxedSeed.sampleVesta; simpa using SeededRNG.nextVestaArray_size rng shape.numAux,
+    by unfold RandomRelaxedSeed.sampleVesta; dsimp only
+       simpa using SeededRNG.nextVestaArray_size (rng.nextVestaArray shape.numAux).2.nextVesta.2 shape.numPub⟩
+
+theorem RandomRelaxedSeed.samplePallas_validFor (rng : SeededRNG) (shape : R1CSShape PallasFp) :
+    RandomRelaxedSeed.ValidFor (RandomRelaxedSeed.samplePallas rng shape.numAux shape.numPub).1 shape :=
+  Or.inr ⟨by unfold RandomRelaxedSeed.samplePallas; simpa using SeededRNG.nextPallasArray_size rng shape.numAux,
+    by unfold RandomRelaxedSeed.samplePallas; dsimp only
+       simpa using SeededRNG.nextPallasArray_size (rng.nextPallasArray shape.numAux).2.nextPallas.2 shape.numPub⟩
+
+theorem CompressRandomness.ValidFor_sample (rng : SeededRNG)
+    (shapePrim : R1CSShape VestaFp) (shapeSec : R1CSShape PallasFp) :
+    CompressRandomness.ValidFor (CompressRandomness.sample rng shapePrim shapeSec).1 shapePrim shapeSec :=
+  ⟨RandomRelaxedSeed.sampleVesta_validFor rng.nextPallas.2 shapePrim,
+    RandomRelaxedSeed.samplePallas_validFor
+      (RandomRelaxedSeed.sampleVesta rng.nextPallas.2 shapePrim.numAux shapePrim.numPub).2 shapeSec⟩
+
+private theorem ivcInvariant_rU2_noWrap {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH} {z0 : Vector VestaFp arity}
+    {k : Nat} {snark : RecursiveSNARK arity}
+    (hinv : IVCInvariant stepSpec pp z0 k snark) :
+    snark.rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q := by
+  have hk_pos := hinv.step_pos; have hrU2 := hinv.rU2_u_le; have hnoWrap := hinv.noWrap_k
+  have hmul : (k - 1) * 2 ^ nifsChallBits + 2 ^ nifsChallBits = k * 2 ^ nifsChallBits := by
+    rw [← Nat.add_one_mul, Nat.sub_add_cancel hk_pos]
+  omega
+
+/-- An `IVCInvariant` guarantees that `CompressedSNARK.validateIVCHeader` succeeds. -/
+theorem IVCInvariant.to_validateIVCHeader_ok {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH} {z0 : Vector VestaFp arity}
+    {k : Nat} {snark : RecursiveSNARK arity}
+    (hinv : IVCInvariant stepSpec pp z0 k snark) :
+    CompressedSNARK.validateIVCHeader pp.digest snark.i snark.z0 snark.zi
+      snark.rU1 snark.rU2 snark.l_u2 snark.ri1 snark.ri2 = .ok () := by
+  rw [CompressedSNARK.validateIVCHeader_eq_ok_iff]
+  refine ⟨hinv.step_eq ▸ hinv.step_pos, hinv.step_eq ▸ hinv.noWrap_k, hinv.l_u2_x_size,
+    hinv.rU1_x_size, hinv.rU2_x_size,
+    lt_of_lt_of_le (lt_trans hinv.rU1_u_lt hinv.noWrap_k) (min_le_left _ _),
+    ivcInvariant_rU2_noWrap hinv, hinv.rU1_commW_onCurve, hinv.rU1_commE_onCurve,
+    hinv.rU2_commW_onCurve, hinv.rU2_commE_onCurve, hinv.l_u2_commW_onCurve, ?_,
+    by rw [hinv.step_eq, hinv.hash_secondary]⟩
+  rw [hinv.step_eq, hinv.z0_eq, hinv.hash_primary, PallasFp.toNat_natCast]
+  exact Nat.mod_eq_of_lt (lt_trans
+    (primaryIVCHashOut_props pp.digest.primary (VestaFp.ofNat k) z0 snark.zi
+      snark.rU2.toCycleInstance snark.ri1).2.2
+    (by unfold novaHashBits Pasta.p; decide))
+
+theorem SpartanCore.checkProveInputs_ok {Affine Jacobian Scalar CK Inst : Type}
+    [Zero Scalar] (ops : SpartanOps Affine Jacobian Scalar CK Inst) (side : String)
+    (shape : R1CSShape Scalar) (ck : CK) (U : Inst) (W : RelaxedR1CSWitness Scalar)
+    (hwf : shape.isWellFormed = true) (hx : (ops.instX U).size = shape.numPub)
+    (hck : shape.ipaKeySize ≤ ops.ckGensSize ck)
+    (hW : W.W.size = shape.numAux) (hE : W.E.size = shape.numCons) :
+    SpartanCore.checkProveInputs ops side shape ck U W = .ok () := by
+  unfold SpartanCore.checkProveInputs; simp [hwf, hx, hW, hE, Nat.not_lt.mpr hck]; rfl
+
+theorem SpartanCore.checkVerifyInputs_ok {Affine Jacobian Scalar CK Inst : Type}
+    [Zero Scalar] (ops : SpartanOps Affine Jacobian Scalar CK Inst) (side : String)
+    (shape : R1CSShape Scalar) (ck : CK) (U : Inst)
+    (hwf : shape.isWellFormed = true) (hx : (ops.instX U).size = shape.numPub)
+    (hck : shape.ipaKeySize ≤ ops.ckGensSize ck)
+    (hcw : ops.ipaOps.affineIsOnCurve (ops.instCommW U) = true)
+    (hce : ops.ipaOps.affineIsOnCurve (ops.instCommE U) = true) :
+    SpartanCore.checkVerifyInputs ops side shape ck U = .ok () :=
+  (SpartanCore.checkVerifyInputs_eq_ok_iff ops side shape ck U).mpr ⟨hwf, hx, hck, hcw, hce⟩
+
+private theorem assembleSplitZ_size_cs {F : Type} [FieldModel F] (shape : R1CSShape F)
+    (W : Array F) (u : F) (x : Array F) (hW : W.size = shape.numAux) (hX : x.size = shape.numPub) :
+    (MLE.assembleSplitZ shape W u x).size = 2 ^ shape.numRoundsY := by
+  unfold MLE.assembleSplitZ
+  have hp := shape.paddedVarsHalf_eq_pow2; have h2 := shape.two_paddedVarsHalf_eq_pow2
+  simp only [Array.size_append, MLE.padPow2Zero_size, hW, hX, List.size_toArray,
+    List.length_cons, List.length_nil, zero_add]; omega
+
+/-- Stage-1 Spartan outer sumcheck initial sum vanishes on padded matrices. -/
+theorem spartan_outerSum_eq_zero {F : Type} [FieldModel F] (shape : R1CSShape F)
+    (W : RelaxedR1CSWitness F) (u : F) (x tau : Array F)
+    (hsat : shape.SatRelaxedConstraints W.W W.E u x) (htau : tau.size = shape.numRoundsX) :
+    let sX := shape.numRoundsX; let mPow := shape.paddedCons; let eqTau := EqPoly.evals tau
+    let abc := shape.mulVecABC (R1CSShape.assembleRelaxed W.W u x)
+    let az := MLE.padPow2Zero abc.1 mPow; let bz := MLE.padPow2Zero abc.2.1 mPow
+    let cz := MLE.padPow2Zero abc.2.2 mPow; let ePadM := MLE.padPow2Zero W.E mPow
+    ∑ i : Fin (2 ^ sX), eqTau[i.val]'(by rw [EqPoly.evals_size, htau]; exact i.isLt) *
+      (az[i.val]'(by rw [MLE.padPow2Zero_size]; dsimp only [mPow]; rw [shape.paddedCons_eq_pow2.1]; exact lt_of_lt_of_le i.isLt (le_max_right _ _)) *
+       bz[i.val]'(by rw [MLE.padPow2Zero_size]; dsimp only [mPow]; rw [shape.paddedCons_eq_pow2.1]; exact lt_of_lt_of_le i.isLt (le_max_right _ _)) -
+       u * cz[i.val]'(by rw [MLE.padPow2Zero_size]; dsimp only [mPow]; rw [shape.paddedCons_eq_pow2.1]; exact lt_of_lt_of_le i.isLt (le_max_right _ _)) -
+       ePadM[i.val]'(by rw [MLE.padPow2Zero_size]; dsimp only [mPow]; rw [shape.paddedCons_eq_pow2.1]; exact lt_of_lt_of_le i.isLt (le_max_right _ _))) = 0 := by
+  dsimp only; have hz := MLE.satRelaxed_outerSum_eq_zero shape W.W W.E u x tau hsat htau
+  dsimp only at hz; rw [← hz]
+  refine Finset.sum_congr rfl fun i _ => ?_
+  have hi : i.val < shape.paddedCons := by rw [shape.paddedCons_eq_pow2.1]; exact i.isLt
+  simp only [MLE.padPow2Zero_getElem_eq_getD _ shape.paddedCons hi]; rfl
+
+/-- Stage-2 Spartan inner sumcheck initial sum equals `vA + rIn * vB + rIn * rIn * vC`. -/
+theorem spartan_innerSum_eq {F : Type} [FieldModel F] (shape : R1CSShape F)
+    (W : RelaxedR1CSWitness F) (u : F) (x rX : Array F) (rIn : F)
+    (hsat : shape.SatRelaxedConstraints W.W W.E u x) (hrx : rX.size = shape.numRoundsX) :
+    let mPow := shape.paddedCons; let sY := shape.numRoundsY
+    let abc := shape.mulVecABC (R1CSShape.assembleRelaxed W.W u x)
+    let vA := MLE.eval (MLE.padPow2Zero abc.1 mPow) rX; let vB := MLE.eval (MLE.padPow2Zero abc.2.1 mPow) rX
+    let vC := MLE.eval (MLE.padPow2Zero abc.2.2 mPow) rX
+    let mRx := MLE.buildBoundMatrixRowComb shape (EqPoly.evals rX) rIn; let zPad := MLE.assembleSplitZ shape W.W u x
+    ∑ i : Fin (2 ^ sY), mRx[i.val]'(by rw [MLE.buildBoundMatrixRowComb_size, shape.two_paddedVarsHalf_eq_pow2]; exact i.isLt) *
+      zPad[i.val]'(by rw [assembleSplitZ_size_cs shape W.W u x hsat.2.1 hsat.2.2.2.1]; exact i.isLt) = vA + rIn * vB + rIn * rIn * vC := by
+  dsimp only; rcases hsat with ⟨hwf, hW, _, hX, _⟩
+  rcases (R1CSShape.isWellFormed_eq_true_iff shape).mp hwf with ⟨_, _, _, _, hab, hac, _⟩
+  have hcons := shape.paddedCons_eq_pow2
+  rw [← MLE.innerProd_eq_sum_of_size (by rw [MLE.buildBoundMatrixRowComb_size, shape.two_paddedVarsHalf_eq_pow2])
+      (assembleSplitZ_size_cs shape W.W u x hW hX), MLE.sparseMat_sum_eq shape W.W u x rX rIn hwf hW hX hrx]
+  dsimp only [R1CSShape.mulVecABC]
+  rw [MLE.eval_padPow2Zero_self _ rX shape.paddedCons (by rw [R1CSShape.mulVec_size]; exact hcons.2.1) (by rw [hrx, hcons.1]),
+    MLE.eval_padPow2Zero_self _ rX shape.paddedCons (by rw [R1CSShape.mulVec_size, ← hab]; exact hcons.2.1) (by rw [hrx, hcons.1]),
+    MLE.eval_padPow2Zero_self _ rX shape.paddedCons (by rw [R1CSShape.mulVec_size, ← hac]; exact hcons.2.1) (by rw [hrx, hcons.1]), pow_two]
+
+/-- Stage-2 Spartan inner sumcheck final evaluation equality matching `verifyInnerStage`. -/
+theorem spartan_innerFinal_eq {F : Type} [FieldModel F] (shape : R1CSShape F)
+    (W : RelaxedR1CSWitness F) (u : F) (x rX rY : Array F) (rIn : F)
+    (hsat : shape.SatRelaxedConstraints W.W W.E u x) (hrx : rX.size = shape.numRoundsX) (hry : rY.size = shape.numRoundsY) :
+    let r0 := rY[0]'(by rw [hry]; exact shape.numRoundsY_pos); let r'Y := rY.extract 1
+    let vW := MLE.eval (MLE.padPow2Zero W.W shape.paddedVarsHalf) r'Y
+    let abc := MLE.evalSparseABC shape rX rY; let vUX := MLE.evalUX u x r'Y
+    MLE.eval (MLE.buildBoundMatrixRowComb shape (EqPoly.evals rX) rIn) rY * MLE.eval (MLE.assembleSplitZ shape W.W u x) rY =
+      (abc.1 + rIn * abc.2.1 + rIn * rIn * abc.2.2) * ((1 - r0) * vW + r0 * vUX) := by
+  dsimp only; rcases hsat with ⟨hwf, hW, _, hX, _⟩
+  have hvars := shape.paddedVarsHalf_eq_pow2; have hWle : W.W.size ≤ shape.paddedVarsHalf := hW ▸ hvars.2.1
+  have hr'Y_sz : (rY.extract 1 rY.size).size = shape.numRoundsW := by simp [hry, R1CSShape.numRoundsY]
+  have hid := MLE.eval_sparseABC_mul_splitZ shape W.W u x rX rY rIn hwf hWle (hX ▸ hvars.2.2.1) hrx hry
+  dsimp only at hid; rw [MLE.eval_padPow2Zero_self W.W (rY.extract 1 rY.size) shape.paddedVarsHalf hWle (by rw [hr'Y_sz, hvars.1]), ← pow_two]
+  exact hid.symm
+
+/-- Stage-3 inner product form matching `Sumcheck.proveBatchDeg2_complete`. -/
+theorem spartan_batchInnerProd_eq {F : Type} [FieldModel F] (shape : R1CSShape F)
+    (W : RelaxedR1CSWitness F) (u : F) (x rX r'Y : Array F) (beta : F)
+    (hsat : shape.SatRelaxedConstraints W.W W.E u x) (hrx : rX.size = shape.numRoundsX) (hr'y : r'Y.size = shape.numRoundsW) :
+    let k := shape.numRoundsK; let kPow := shape.ipaKeySize
+    let vW := MLE.eval (MLE.padPow2Zero W.W shape.paddedVarsHalf) r'Y; let vE := MLE.eval (MLE.padPow2Zero W.E shape.paddedCons) rX
+    let wPadK := MLE.padPow2Zero W.W kPow; let ePadK := MLE.padPow2Zero W.E kPow
+    MLE.innerProd wPadK (EqPoly.evals (MLE.liftPointMSB k r'Y)) + beta * MLE.innerProd ePadK (EqPoly.evals (MLE.liftPointMSB k rX)) = vW + beta * vE := by
+  dsimp only; rcases hsat with ⟨_, hW, hE, _, _⟩
+  have hk := shape.ipaKeySize_eq_pow2; have hcons := shape.paddedCons_eq_pow2; have hvars := shape.paddedVarsHalf_eq_pow2
+  have hWle : W.W.size ≤ shape.paddedVarsHalf := hW ▸ hvars.2.1; have hEle : W.E.size ≤ shape.paddedCons := hE ▸ hcons.2.1
+  have hw_sz : (MLE.padPow2Zero W.W shape.ipaKeySize).size = 2 ^ shape.numRoundsK := by rw [MLE.padPow2Zero_size, ← hk.1, max_eq_right (le_trans hWle hk.2.2.1)]
+  have he_sz : (MLE.padPow2Zero W.E shape.ipaKeySize).size = 2 ^ shape.numRoundsK := by rw [MLE.padPow2Zero_size, ← hk.1, max_eq_right (le_trans hEle hk.2.1)]
+  rw [← MLE.eval_eq_dot_evals _ _ (by rw [hw_sz, MLE.liftPointMSB_size _ _ (hr'y ▸ hk.2.2.2.2.2.1)]),
+    ← MLE.eval_eq_dot_evals _ _ (by rw [he_sz, MLE.liftPointMSB_size _ _ (hrx ▸ hk.2.2.2.2.1)]),
+    MLE.eval_padPow2Zero W.W r'Y shape.numRoundsK shape.ipaKeySize (by rw [hr'y, ← hvars.1]; exact hWle) (hr'y ▸ hk.2.2.2.2.2.1) (hk.1 ▸ le_refl _),
+    MLE.eval_padPow2Zero W.E rX shape.numRoundsK shape.ipaKeySize (by rw [hrx, ← hcons.1]; exact hEle) (hrx ▸ hk.2.2.2.2.1) (hk.1 ▸ le_refl _),
+    MLE.eval_padPow2Zero_self W.W r'Y shape.paddedVarsHalf hWle (by rw [hr'y, hvars.1]),
+    MLE.eval_padPow2Zero_self W.E rX shape.paddedCons hEle (by rw [hrx, hcons.1])]
+
+/-- Stage-3 Spartan batch sumcheck initial sum equals `vW + beta * vE`. -/
+theorem spartan_batchSum_eq {F : Type} [FieldModel F] (shape : R1CSShape F)
+    (W : RelaxedR1CSWitness F) (u : F) (x rX r'Y : Array F) (beta : F)
+    (hsat : shape.SatRelaxedConstraints W.W W.E u x) (hrx : rX.size = shape.numRoundsX) (hr'y : r'Y.size = shape.numRoundsW) :
+    let k := shape.numRoundsK; let kPow := shape.ipaKeySize
+    let vW := MLE.eval (MLE.padPow2Zero W.W shape.paddedVarsHalf) r'Y; let vE := MLE.eval (MLE.padPow2Zero W.E shape.paddedCons) rX
+    let wPadK := MLE.padPow2Zero W.W kPow; let ePadK := MLE.padPow2Zero W.E kPow
+    let bW := EqPoly.evals (MLE.liftPointMSB k r'Y); let bE := EqPoly.evals (MLE.liftPointMSB k rX)
+    ∑ i : Fin (2 ^ k),
+      (wPadK[i.val]'(by rw [MLE.padPow2Zero_size]; dsimp only [kPow]; rw [shape.ipaKeySize_eq_pow2.1]; exact lt_of_lt_of_le i.isLt (le_max_right _ _)) *
+       bW[i.val]'(by rw [EqPoly.evals_size, MLE.liftPointMSB_size k r'Y (hr'y ▸ shape.ipaKeySize_eq_pow2.2.2.2.2.2.1)]; exact i.isLt) +
+       beta * (ePadK[i.val]'(by rw [MLE.padPow2Zero_size]; dsimp only [kPow]; rw [shape.ipaKeySize_eq_pow2.1]; exact lt_of_lt_of_le i.isLt (le_max_right _ _)) *
+       bE[i.val]'(by rw [EqPoly.evals_size, MLE.liftPointMSB_size k rX (hrx ▸ shape.ipaKeySize_eq_pow2.2.2.2.2.1)]; exact i.isLt))) = vW + beta * vE := by
+  dsimp only; have hk := shape.ipaKeySize_eq_pow2
+  have hw_sz : (MLE.padPow2Zero W.W shape.ipaKeySize).size = 2 ^ shape.numRoundsK := by
+    rw [MLE.padPow2Zero_size, ← hk.1, max_eq_right (le_trans (by rw [hsat.2.1]; exact shape.paddedVarsHalf_eq_pow2.2.1) hk.2.2.1)]
+  have he_sz : (MLE.padPow2Zero W.E shape.ipaKeySize).size = 2 ^ shape.numRoundsK := by
+    rw [MLE.padPow2Zero_size, ← hk.1, max_eq_right (le_trans (by rw [hsat.2.2.1]; exact shape.paddedCons_eq_pow2.2.1) hk.2.1)]
+  rw [Finset.sum_add_distrib, ← Finset.mul_sum,
+    ← MLE.innerProd_eq_sum_of_size hw_sz (by rw [EqPoly.evals_size, MLE.liftPointMSB_size _ _ (hr'y ▸ hk.2.2.2.2.2.1)]),
+    ← MLE.innerProd_eq_sum_of_size he_sz (by rw [EqPoly.evals_size, MLE.liftPointMSB_size _ _ (hrx ▸ hk.2.2.2.2.1)])]
+  exact spartan_batchInnerProd_eq shape W u x rX r'Y beta hsat hrx hr'y
+
+/-- Stage-3 Spartan batch sumcheck final check identity matching `verifyBatchStage`. -/
+theorem spartan_batchFinal_eq {F : Type} [FieldModel F] (shape : R1CSShape F)
+    (rX r'Y rU : Array F) (beta wU eU : F) (hrx : rX.size = shape.numRoundsX) (hr'y : r'Y.size = shape.numRoundsW) (hru : rU.size = shape.numRoundsK) :
+    let k := shape.numRoundsK; let rHatW := MLE.liftPointMSB k r'Y; let rHatE := MLE.liftPointMSB k rX
+    wU * MLE.eval (EqPoly.evals rHatW) rU + beta * eU * MLE.eval (EqPoly.evals rHatE) rU =
+      wU * EqPoly.eval rHatW rU + beta * eU * EqPoly.eval rHatE rU := by
+  dsimp only; have hk := shape.ipaKeySize_eq_pow2
+  rw [MLE.eval_eqPoly_evals _ _ (by rw [MLE.liftPointMSB_size _ _ (hr'y ▸ hk.2.2.2.2.2.1), hru]),
+    MLE.eval_eqPoly_evals _ _ (by rw [MLE.liftPointMSB_size _ _ (hrx ▸ hk.2.2.2.2.1), hru])]
+
+/-- Stage-2 inner product form matching `Sumcheck.proveProductDeg2_complete`. -/
+theorem spartan_innerProd_eq {F : Type} [FieldModel F] (shape : R1CSShape F)
+    (W : RelaxedR1CSWitness F) (u : F) (x rX : Array F) (rIn : F)
+    (hsat : shape.SatRelaxedConstraints W.W W.E u x) (hrx : rX.size = shape.numRoundsX) :
+    let mPow := shape.paddedCons; let abc := shape.mulVecABC (R1CSShape.assembleRelaxed W.W u x)
+    MLE.innerProd (MLE.buildBoundMatrixRowComb shape (EqPoly.evals rX) rIn) (MLE.assembleSplitZ shape W.W u x) =
+      MLE.eval (MLE.padPow2Zero abc.1 mPow) rX + rIn * MLE.eval (MLE.padPow2Zero abc.2.1 mPow) rX + rIn * rIn * MLE.eval (MLE.padPow2Zero abc.2.2 mPow) rX := by
+  dsimp only; rw [MLE.innerProd_eq_sum_of_size (by rw [MLE.buildBoundMatrixRowComb_size, shape.two_paddedVarsHalf_eq_pow2])
+      (assembleSplitZ_size_cs shape W.W u x hsat.2.1 hsat.2.2.2.1)]
+  exact spartan_innerSum_eq shape W u x rX rIn hsat hrx
+
+/-- Generic completeness reduction for Spartan stages 1–3 (`outer`, `inner`, `batch`). -/
+theorem spartan_stages123_complete
+    {Affine Jacobian Scalar CK Inst : Type}
+    [FieldModel Scalar] [TranscriptField Scalar] [LawfulTranscriptField Scalar]
+    (ops : SpartanOps Affine Jacobian Scalar CK Inst) (side : String)
+    (shape : R1CSShape Scalar) (ck : CK) (tr : ByteTranscript)
+    (U : Inst) (W : RelaxedR1CSWitness Scalar)
+    (hsat : shape.SatRelaxedConstraints W.W W.E (ops.instU U) (ops.instX U))
+    (hck : shape.ipaKeySize ≤ ops.ckGensSize ck)
+    (hcw : ops.ipaOps.affineIsOnCurve (ops.instCommW U) = true)
+    (hce : ops.ipaOps.affineIsOnCurve (ops.instCommE U) = true)
+    (hSqSz : ∀ tr' label n, (ops.squeezeArray tr' label n).1.size = n) :
+    ∃ (outerProof : SumcheckProofDeg3 Scalar) (vA vB vC vE : Scalar)
+      (innerProof : SumcheckProofDeg2 Scalar) (vW : Scalar)
+      (batchProof : SumcheckProofDeg2 Scalar) (wU eU : Scalar)
+      (rU : Array Scalar) (tr7 : ByteTranscript) (alpha : Scalar),
+      rU.size = shape.numRoundsK ∧
+      wU = MLE.eval (MLE.padPow2Zero W.W shape.ipaKeySize) rU ∧
+      eU = MLE.eval (MLE.padPow2Zero W.E shape.ipaKeySize) rU ∧
+      (∀ ipaRand : IPARandomness Scalar,
+        SpartanCore.proveWith ops side shape ck tr U W ipaRand =
+          let c := SpartanCore.combineCommitments ops.ipaOps (ops.instCommW U) (ops.instCommE U) alpha
+          let vU := wU + alpha * eU
+          let aVec := vecAddScaled (MLE.padPow2Zero W.W shape.ipaKeySize)
+            (MLE.padPow2Zero W.E shape.ipaKeySize) alpha
+          let rA := W.rW + alpha * W.rE
+          (do
+            let (ipaProof, tr8) ← ops.ipaProve ck tr7 c rU vU aVec rA ipaRand
+            pure (RelaxedR1CSSNARK.mk outerProof vA vB vC vE innerProof vW batchProof wU eU ipaProof, tr8))) ∧
+      (∀ ipaProof : IPAProof Affine Scalar,
+        SpartanCore.verifyWith ops side shape ck tr U
+            (RelaxedR1CSSNARK.mk outerProof vA vB vC vE innerProof vW batchProof wU eU ipaProof) =
+          let c := SpartanCore.combineCommitments ops.ipaOps (ops.instCommW U) (ops.instCommE U) alpha
+          let vU := wU + alpha * eU
+          ops.ipaVerify ck tr7 c rU vU ipaProof) := by
+  have hsat' := hsat
+  rcases hsat with ⟨hwf, hW, hE, hX, _⟩
+  rcases (R1CSShape.isWellFormed_eq_true_iff shape).mp hwf with ⟨_, _, _, _, hab, hac, _⟩
+  have hk := shape.ipaKeySize_eq_pow2; have hcons := shape.paddedCons_eq_pow2; have hvars := shape.paddedVarsHalf_eq_pow2
+  have hWle : W.W.size ≤ shape.paddedVarsHalf := hW ▸ hvars.2.1
+  have hEle : W.E.size ≤ shape.paddedCons := hE ▸ hcons.2.1
+  -- Stage 1: outer sumcheck
+  let tr0 := SpartanCore.initTranscript ops shape tr U
+  let pTau := ops.squeezeArray tr0 "outer_tau" shape.numRoundsX
+  let tau := pTau.1; let tr1 := pTau.2
+  have htau : tau.size = shape.numRoundsX := hSqSz tr0 "outer_tau" shape.numRoundsX
+  let eqTau := EqPoly.evals tau
+  let abc := shape.mulVecABC (R1CSShape.assembleRelaxed W.W (ops.instU U) (ops.instX U))
+  let az := MLE.padPow2Zero abc.1 shape.paddedCons; let bz := MLE.padPow2Zero abc.2.1 shape.paddedCons
+  let cz := MLE.padPow2Zero abc.2.2 shape.paddedCons; let ePadM := MLE.padPow2Zero W.E shape.paddedCons
+  have hq : eqTau.size = 2 ^ shape.numRoundsX := by rw [EqPoly.evals_size, htau]
+  have haz : az.size = 2 ^ shape.numRoundsX := by
+    rw [MLE.padPow2Zero_size, max_eq_right (by dsimp only [abc, R1CSShape.mulVecABC]; rw [R1CSShape.mulVec_size]; exact hcons.2.1), hcons.1]
+  have hbz : bz.size = 2 ^ shape.numRoundsX := by
+    rw [MLE.padPow2Zero_size, max_eq_right (by dsimp only [abc, R1CSShape.mulVecABC]; rw [R1CSShape.mulVec_size, ← hab]; exact hcons.2.1), hcons.1]
+  have hcz : cz.size = 2 ^ shape.numRoundsX := by
+    rw [MLE.padPow2Zero_size, max_eq_right (by dsimp only [abc, R1CSShape.mulVecABC]; rw [R1CSShape.mulVec_size, ← hac]; exact hcons.2.1), hcons.1]
+  have heM : ePadM.size = 2 ^ shape.numRoundsX := by rw [MLE.padPow2Zero_size, max_eq_right hEle, hcons.1]
+  obtain ⟨outerProof, rX, vA, vB, vC, vE, tr2, hOutProve, _, hrX, hvA, hvB, hvC, hvE, hOutVer⟩ :=
+    Sumcheck.proveOuterDeg3_complete tr1 "outer" shape.numRoundsX eqTau az bz cz ePadM (ops.instU U) hq haz hbz hcz heM
+  have hOutVer0 : Sumcheck.verifyDeg3 tr1 "outer" shape.numRoundsX 0 outerProof =
+      .ok (rX, EqPoly.eval tau rX * (vA * vB - ops.instU U * vC - vE), tr2) := by
+    have hsum0 : (∑ i : Fin (2 ^ shape.numRoundsX),
+        eqTau[i.val]'(by omega) * (az[i.val]'(by omega) * bz[i.val]'(by omega) -
+          ops.instU U * cz[i.val]'(by omega) - ePadM[i.val]'(by omega))) = 0 := by
+      convert spartan_outerSum_eq_zero shape W (ops.instU U) (ops.instX U) tau hsat' htau using 1
+    rw [← hsum0, ← MLE.eval_eqPoly_evals tau rX (by rw [htau, hrX])]; exact hOutVer
+  -- Stage 2: inner sumcheck
+  let tr2' := TranscriptField.absorbArray tr2 "outer_evals" #[vA, vB, vC, vE]
+  let pIn := TranscriptField.squeeze (F := Scalar) tr2' "inner_r"
+  let rIn := pIn.1; let tr3 := pIn.2
+  let mRx := MLE.buildBoundMatrixRowComb shape (EqPoly.evals rX) rIn
+  let zPad := MLE.assembleSplitZ shape W.W (ops.instU U) (ops.instX U)
+  obtain ⟨innerProof, rY, aFinal, bFinal, tr4, hInProve, _, hrY, haFin, hbFin, hInVer⟩ :=
+    Sumcheck.proveProductDeg2_complete tr3 "inner" shape.numRoundsY mRx zPad
+      (by rw [MLE.buildBoundMatrixRowComb_size, shape.two_paddedVarsHalf_eq_pow2])
+      (assembleSplitZ_size_cs shape W.W (ops.instU U) (ops.instX U) hW hX)
+  have hInSum : MLE.innerProd mRx zPad = vA + rIn * vB + rIn * rIn * vC := by
+    rw [hvA, hvB, hvC]; exact spartan_innerProd_eq shape W (ops.instU U) (ops.instX U) rX rIn hsat' hrX
+  have hrY_pos : 0 < rY.size := hrY ▸ shape.numRoundsY_pos
+  let r'Y := rY.extract 1
+  have hr'Y : r'Y.size = shape.numRoundsW := by simp [r'Y, hrY, R1CSShape.numRoundsY]
+  let vW := MLE.eval (MLE.padPow2Zero W.W shape.paddedVarsHalf) r'Y
+  have hInFinal := spartan_innerFinal_eq shape W (ops.instU U) (ops.instX U) rX rY rIn hsat' hrX hrY
+  -- Stage 3: batch sumcheck
+  let tr4' := TranscriptField.absorb tr4 "inner_vW" vW
+  let rHatW := MLE.liftPointMSB shape.numRoundsK r'Y; let rHatE := MLE.liftPointMSB shape.numRoundsK rX
+  let pBat := TranscriptField.squeeze (F := Scalar) tr4' "batch_beta"
+  let beta := pBat.1; let tr5 := pBat.2
+  let wPadK := MLE.padPow2Zero W.W shape.ipaKeySize; let ePadK := MLE.padPow2Zero W.E shape.ipaKeySize
+  let bW := EqPoly.evals rHatW; let bE := EqPoly.evals rHatE
+  obtain ⟨batchProof, rU, wU, eU, tr6, hBatProve, _, hrU, hwU, heU, hBatVer⟩ :=
+    Sumcheck.proveBatchDeg2_complete tr5 "batch" shape.numRoundsK wPadK ePadK bW bE beta
+      (by rw [MLE.padPow2Zero_size, max_eq_right (le_trans hWle hk.2.2.1), hk.1])
+      (by rw [MLE.padPow2Zero_size, max_eq_right (le_trans hEle hk.2.1), hk.1])
+      (by rw [EqPoly.evals_size, MLE.liftPointMSB_size _ _ (hr'Y ▸ hk.2.2.2.2.2.1)])
+      (by rw [EqPoly.evals_size, MLE.liftPointMSB_size _ _ (hrX ▸ hk.2.2.2.2.1)])
+  have hBatSum : MLE.innerProd wPadK bW + beta * MLE.innerProd ePadK bE = vW + beta * vE := by
+    rw [hvE]; exact spartan_batchInnerProd_eq shape W (ops.instU U) (ops.instX U) rX r'Y beta hsat' hrX hr'Y
+  have hBatFinal := spartan_batchFinal_eq shape rX r'Y rU beta wU eU hrX hr'Y hrU
+  let tr6' := TranscriptField.absorbArray tr6 "batch_evals" #[wU, eU]
+  let pAlpha := TranscriptField.squeeze (F := Scalar) tr6' "ipa_alpha"
+  refine ⟨outerProof, vA, vB, vC, vE, innerProof, vW, batchProof, wU, eU, rU, pAlpha.2, pAlpha.1,
+    hrU, hwU, heU, ?_, ?_⟩
+  · intro ipaRand; unfold SpartanCore.proveWith
+    rw [SpartanCore.checkProveInputs_ok ops side shape ck U W hwf hX hck hW hE]
+    dsimp only [bind, Except.bind, pure, Except.pure]
+    rw [show Sumcheck.proveOuterDeg3 tr1 "outer" shape.numRoundsX eqTau az bz cz ePadM (ops.instU U) =
+      .ok (outerProof, rX, vA, vB, vC, vE, tr2) from hOutProve]
+    dsimp only; erw [hInProve]; dsimp only; erw [hBatProve]
+  · intro ipaProof
+    let prf : RelaxedR1CSSNARK Affine Scalar :=
+      RelaxedR1CSSNARK.mk outerProof vA vB vC vE innerProof vW batchProof wU eU ipaProof
+    unfold SpartanCore.verifyWith
+    rw [SpartanCore.checkVerifyInputs_ok ops side shape ck U hwf hX hck hcw hce]
+    dsimp only [bind, Except.bind]
+    have hStage1 : SpartanCore.verifyOuterStage ops side shape tr0 (ops.instU U) prf = .ok (rX, tr2') := by
+      unfold SpartanCore.verifyOuterStage; dsimp only; erw [hOutVer0]; dsimp only [bind, Except.bind]
+      have hcmp : (EqPoly.eval tau rX * (vA * vB - ops.instU U * vC - vE) !=
+          EqPoly.eval pTau.1 rX * (prf.vA * prf.vB - ops.instU U * prf.vC - prf.vE)) = false :=
+        bne_self_eq_false _
+      erw [hcmp]; simp [tr2']; rfl
+    have hStage2 : SpartanCore.verifyInnerStage side shape tr2' (ops.instU U) (ops.instX U) rX prf = .ok (r'Y, tr4') := by
+      unfold SpartanCore.verifyInnerStage; dsimp only
+      rw [show TranscriptField.squeeze (F := Scalar) tr2' "inner_r" = (rIn, tr3) from Prod.eta _]
+      dsimp only [bind, Except.bind]; dsimp only at hInFinal
+      rw [← hInSum, hInVer]; dsimp only; rw [dite_eq_left_of_eq_true (eq_true hrY_pos)]
+      have heq : aFinal * bFinal =
+          let abc := MLE.evalSparseABC shape rX rY
+          let vUX := MLE.evalUX (ops.instU U) (ops.instX U) r'Y
+          (abc.1 + rIn * abc.2.1 + rIn * rIn * abc.2.2) * ((1 - rY[0]) * vW + rY[0] * vUX) := by
+        rw [haFin, hbFin]; simpa only [mRx, zPad, r'Y, vW, Nat.cast_one] using hInFinal
+      simp [prf, heq, tr4', r'Y]; rfl
+    have hStage3 : SpartanCore.verifyBatchStage side shape tr4' rX r'Y prf = .ok (rU, tr6') := by
+      unfold SpartanCore.verifyBatchStage; dsimp only
+      rw [show TranscriptField.squeeze (F := Scalar) tr4' "batch_beta" = (beta, tr5) from Prod.eta _]
+      dsimp only [bind, Except.bind]; dsimp only at hBatFinal
+      rw [← hBatSum, hBatVer]; dsimp only; simp [prf, bW, bE, rHatW, rHatE, hBatFinal, tr6']; rfl
+    rw [hStage1]; dsimp only [bind, Except.bind]
+    rw [hStage2]; dsimp only [bind, Except.bind]
+    rw [hStage3]; dsimp only [bind, Except.bind, SpartanCore.verifyIPAStage]
+
+theorem Pallas.sampleRandomSatisfyingRelaxed_of_validFor {ck : BellaNova.Pallas.GeneratorParams}
+    (hPed : Pallas.PedersenHomomorphic ck) (shape : R1CSShape VestaFp)
+    (hwf : shape.isWellFormed = true) (hck : shape.minGenerators ≤ ck.gens.size)
+    (rnd : RandomRelaxedSeed VestaFp) (hvalid : RandomRelaxedSeed.ValidFor rnd shape) :
+    ∃ (uRand : Pallas.RelaxedR1CSInstance) (wRand : RelaxedR1CSWitness VestaFp),
+      Pallas.sampleRandomSatisfyingRelaxed shape ck rnd = .ok (uRand, wRand) ∧
+      Pallas.isSatRelaxed shape ck uRand wRand = true := by
+  rcases hvalid with hempty | ⟨hW, hX⟩
+  · refine ⟨_, _, (Pallas.sampleRandomSatisfyingRelaxed_eq_ok_iff ..).mpr
+      ⟨hwf, hck, Or.inl (by simpa [Bool.and_eq_true, beq_iff_eq, and_assoc] using hempty), by simp [hempty]; rfl⟩,
+      (Pallas.sampleRandomSatisfyingRelaxed_zero_complete hPed shape hwf hck).2⟩
+  · exact Pallas.sampleRandomSatisfyingRelaxed_complete hPed shape hwf hck rnd hW hX
+
+theorem Vesta.sampleRandomSatisfyingRelaxed_of_validFor {ck : BellaNova.Vesta.GeneratorParams}
+    (hPed : Vesta.PedersenHomomorphic ck) (shape : R1CSShape PallasFp)
+    (hwf : shape.isWellFormed = true) (hck : shape.minGenerators ≤ ck.gens.size)
+    (rnd : RandomRelaxedSeed PallasFp) (hvalid : RandomRelaxedSeed.ValidFor rnd shape) :
+    ∃ (uRand : Vesta.RelaxedR1CSInstance) (wRand : RelaxedR1CSWitness PallasFp),
+      Vesta.sampleRandomSatisfyingRelaxed shape ck rnd = .ok (uRand, wRand) ∧
+      Vesta.isSatRelaxed shape ck uRand wRand = true := by
+  rcases hvalid with hempty | ⟨hW, hX⟩
+  · refine ⟨_, _, (Vesta.sampleRandomSatisfyingRelaxed_eq_ok_iff ..).mpr
+      ⟨hwf, hck, Or.inl (by simpa [Bool.and_eq_true, beq_iff_eq, and_assoc] using hempty), by simp [hempty]; rfl⟩,
+      (Vesta.sampleRandomSatisfyingRelaxed_zero_complete hPed shape hwf hck).2⟩
+  · exact Vesta.sampleRandomSatisfyingRelaxed_complete hPed shape hwf hck rnd hW hX
+
+end CompletenessHelpers
+
+/-! ## Section 4: Generic & Specialized Completeness of `RelaxedR1CSSNARK` and `CompressedSNARK` -/
+
+section Completeness
+
+private theorem generic_spartan_prove_complete
+    {F Comm Jac CK StdInst RelInst G : Type}
+    [FieldModel F] [TranscriptField F] [LawfulTranscriptField F] [AddCommGroup G]
+    [C : LawfulCommitmentCurve F Comm Jac CK StdInst RelInst G]
+    {ck : CK} (hKey : LawfulCommitmentKey (C := C) ck)
+    (hSqSz : ∀ tr' label n, (C.spartanOps.squeezeArray tr' label n).1.size = n)
+    (hIpaComplete : ∀ (tr : ByteTranscript) (comm : Comm) (rPoint : Array F)
+        (vEval : F) (a : Array F) (rA : F) (ipaRand : IPARandomness F),
+        1 ≤ rPoint.size → rPoint.size ≤ 62 → a.size = 2 ^ rPoint.size →
+        2 ^ rPoint.size ≤ (C.ckGens ck).size → 2 ^ rPoint.size * 64 < USize.size →
+        comm = C.commitBlindedAffine ck a rA → vEval = MLE.innerProd a (EqPoly.evals rPoint) →
+        ∃ (ipaProof : IPAProof Comm F) (tr' : ByteTranscript),
+          C.spartanOps.ipaProve ck tr comm rPoint vEval a rA ipaRand = .ok (ipaProof, tr') ∧
+          C.spartanOps.ipaVerify ck tr comm rPoint vEval ipaProof = .ok tr')
+    (shape : R1CSShape F) (tr : ByteTranscript) {U : RelInst} {W : RelaxedR1CSWitness F}
+    (hsat : C.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ (C.ckGens ck).size)
+    (hUS : shape.ipaKeySize * 64 < USize.size) (ipaRand : IPARandomness F) :
+    ∃ (proof : RelaxedR1CSSNARK Comm F) (tr' : ByteTranscript),
+      SpartanCore.proveWith C.spartanOps C.side shape ck tr U W ipaRand = .ok (proof, tr') ∧
+      SpartanCore.verifyWith C.spartanOps C.side shape ck tr U proof = .ok tr' := by
+  have hsat' := hsat
+  rcases (CommitmentModel.isSatRelaxed_iff_satRelaxedAt hKey shape U W).mp hsat with
+    ⟨_, _, _, hW, hE, hsatC, hcw_eq, hce_eq⟩
+  rw [extract_zero_of_size_eq W.W hW, extract_zero_of_size_eq W.E hE] at hsatC
+  have hk := shape.ipaKeySize_eq_pow2
+  have hw_le : W.W.size ≤ shape.ipaKeySize := hW ▸ numAux_le_ipaKeySize shape
+  have he_le : W.E.size ≤ shape.ipaKeySize := hE ▸ numCons_le_ipaKeySize shape
+  obtain ⟨outerProof, vA, vB, vC, vE, innerProof, vW, batchProof, wU, eU,
+      rU, tr7, alpha, hrU, hwU, heU, hProveEq, hVerifyEq⟩ :=
+    spartan_stages123_complete C.spartanOps C.side shape ck tr U W
+      (by rwa [C.spartanOps_instU, C.spartanOps_instX])
+      (by rw [C.spartanOps_ckGensSize, ← C.ckGens_size ck]; exact hck)
+      (by rw [C.spartanOps_ipaOps, C.spartanOps_instCommW, hcw_eq]; exact hKey.commitBlindedAffine_isOnCurve W.W W.rW (le_trans hw_le hck))
+      (by rw [C.spartanOps_ipaOps, C.spartanOps_instCommE, hce_eq]; exact hKey.commitBlindedAffine_isOnCurve W.E W.rE (le_trans he_le hck))
+      hSqSz
+  let wPadK := MLE.padPow2Zero W.W shape.ipaKeySize; let ePadK := MLE.padPow2Zero W.E shape.ipaKeySize
+  let aVec := vecAddScaled wPadK ePadK alpha; let rA := W.rW + alpha * W.rE
+  let c := SpartanCore.combineCommitments C.spartanOps.ipaOps (C.spartanOps.instCommW U) (C.spartanOps.instCommE U) alpha
+  let vU := wU + alpha * eU
+  have hwpad_sz : wPadK.size = shape.ipaKeySize := by rw [MLE.padPow2Zero_size, max_eq_right hw_le]
+  have hepad_sz : ePadK.size = shape.ipaKeySize := by rw [MLE.padPow2Zero_size, max_eq_right he_le]
+  have ha_sz : aVec.size = 2 ^ rU.size := by rw [vecAddScaled_size, hwpad_sz, hepad_sz, max_self, hrU, hk.1]
+  obtain ⟨ipaProof, tr8, hIpaProve, hIpaVer⟩ :=
+    hIpaComplete tr7 c rU vU aVec rA ipaRand (hrU ▸ hk.2.2.2.2.2.2)
+      (hrU ▸ le_trans (shape.numRoundsK_le_of_mul_64_lt_USize (le_refl _) hUS) (by decide))
+      ha_sz (by rw [hrU, ← hk.1]; exact hck) (by rw [hrU, ← hk.1]; exact hUS)
+      (by dsimp only [c]; rw [C.spartanOps_ipaOps, C.spartanOps_instCommW, C.spartanOps_instCommE]
+          exact generic_combineCommitments_vecAddScaled (C := C) hKey alpha hsat' hck)
+      (by rw [← MLE.eval_eq_dot_evals aVec rU (le_of_eq ha_sz)]
+          dsimp only [vU, aVec]
+          rw [MLE.eval_vecAddScaled wPadK ePadK rU alpha (hwpad_sz.trans hepad_sz.symm)
+              (by rw [hwpad_sz, hrU, hk.1]), ← hwU, ← heU])
+  refine ⟨RelaxedR1CSSNARK.mk outerProof vA vB vC vE innerProof vW batchProof wU eU ipaProof, tr8, ?_, ?_⟩
+  · rw [hProveEq ipaRand]; dsimp only [bind, Except.bind, pure, Except.pure]; erw [hIpaProve]
+  · rw [hVerifyEq ipaProof]; exact hIpaVer
+
+namespace Pallas.RelaxedR1CSSNARK
+
+abbrev ProveCompleteProp (shape : R1CSShape VestaFp) (ck : BellaNova.Pallas.GeneratorParams)
+    (tr : ByteTranscript) (U : Pallas.RelaxedR1CSInstance)
+    (W : RelaxedR1CSWitness VestaFp) (ipaRand : IPARandomness VestaFp) : Prop :=
+  ∃ (proof : RelaxedR1CSSNARK BellaNova.Pallas.Affine VestaFp) (tr' : ByteTranscript),
+    Pallas.RelaxedR1CSSNARK.prove shape ck tr U W ipaRand = .ok (proof, tr') ∧
+    Pallas.RelaxedR1CSSNARK.verify shape ck tr U proof = .ok tr'
+
+theorem prove_complete {ck : BellaNova.Pallas.GeneratorParams}
+    (hPed : Pallas.PedersenHomomorphic ck) (hU : Pallas.IPA.deriveU?.isSome = true)
+    (shape : R1CSShape VestaFp) (tr : ByteTranscript)
+    {U : Pallas.RelaxedR1CSInstance} {W : RelaxedR1CSWitness VestaFp}
+    (hsat : Pallas.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ ck.gens.size)
+    (hUS : shape.ipaKeySize * 64 < USize.size) (ipaRand : IPARandomness VestaFp := {}) :
+    ProveCompleteProp shape ck tr U W ipaRand :=
+  generic_spartan_prove_complete (C := instLawfulCommitmentCurvePallas) hPed
+    ByteTranscript.squeezeVestaArray_size
+    (fun tr comm rPoint vEval a rA rand h1 h2 h3 h4 h5 h6 h7 => by
+      obtain ⟨p, t, _, _, _, _, _, _, hp, hv, _⟩ :=
+        Pallas.IPA.prove_complete hPed hU tr comm rPoint vEval a rA rand h1 h2 h3 h4 h5 h6 h7
+      exact ⟨p, t, hp, hv⟩)
+    shape tr hsat hck hUS ipaRand
+
+theorem prove_complete_of_generators {ck : BellaNova.Pallas.GeneratorParams}
+    (hpacked : ck.isValidPackedBases = true)
+    (hgens : ∀ i (hi : i < ck.gens.size), ck.gens[i].isOnCurve = true)
+    (hh : ck.h.isOnCurve = true) (hUS : ck.gens.size * 64 < USize.size)
+    (hord : ∀ (P : BellaNova.Pallas.Affine) (hP : P.isOnCurve = true), Pasta.q • P.toWeierstrass hP = 0)
+    (hU : Pallas.IPA.deriveU?.isSome = true) (shape : R1CSShape VestaFp) (tr : ByteTranscript)
+    {U : Pallas.RelaxedR1CSInstance} {W : RelaxedR1CSWitness VestaFp}
+    (hsat : Pallas.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ ck.gens.size)
+    (ipaRand : IPARandomness VestaFp := {}) :
+    ProveCompleteProp shape ck tr U W ipaRand :=
+  prove_complete (Pallas.mkPedersenHomomorphic ck hpacked hgens hh hUS hord) hU shape tr hsat hck
+    (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 64 hck) hUS) ipaRand
+
+theorem prove_complete_of_valid {ck : BellaNova.Pallas.GeneratorParams}
+    (hv : ck.Valid) (hUS : ck.gens.size * 64 < USize.size)
+    (hord : ∀ (P : BellaNova.Pallas.Affine) (hP : P.isOnCurve = true), Pasta.q • P.toWeierstrass hP = 0)
+    (hU : Pallas.IPA.deriveU?.isSome = true) (shape : R1CSShape VestaFp) (tr : ByteTranscript)
+    {U : Pallas.RelaxedR1CSInstance} {W : RelaxedR1CSWitness VestaFp}
+    (hsat : Pallas.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ ck.gens.size)
+    (ipaRand : IPARandomness VestaFp := {}) :
+    ProveCompleteProp shape ck tr U W ipaRand :=
+  prove_complete (Pallas.mkPedersenHomomorphic_of_valid ck hv hUS hord) hU shape tr hsat hck
+    (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 64 hck) hUS) ipaRand
+
+end Pallas.RelaxedR1CSSNARK
+
+namespace Vesta.RelaxedR1CSSNARK
+
+abbrev ProveCompleteProp (shape : R1CSShape PallasFp) (ck : BellaNova.Vesta.GeneratorParams)
+    (tr : ByteTranscript) (U : Vesta.RelaxedR1CSInstance)
+    (W : RelaxedR1CSWitness PallasFp) (ipaRand : IPARandomness PallasFp) : Prop :=
+  ∃ (proof : RelaxedR1CSSNARK BellaNova.Vesta.Affine PallasFp) (tr' : ByteTranscript),
+    Vesta.RelaxedR1CSSNARK.prove shape ck tr U W ipaRand = .ok (proof, tr') ∧
+    Vesta.RelaxedR1CSSNARK.verify shape ck tr U proof = .ok tr'
+
+theorem prove_complete {ck : BellaNova.Vesta.GeneratorParams}
+    (hPed : Vesta.PedersenHomomorphic ck) (hU : Vesta.IPA.deriveU?.isSome = true)
+    (shape : R1CSShape PallasFp) (tr : ByteTranscript)
+    {U : Vesta.RelaxedR1CSInstance} {W : RelaxedR1CSWitness PallasFp}
+    (hsat : Vesta.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ ck.gens.size)
+    (hUS : shape.ipaKeySize * 64 < USize.size) (ipaRand : IPARandomness PallasFp := {}) :
+    ProveCompleteProp shape ck tr U W ipaRand :=
+  generic_spartan_prove_complete (C := instLawfulCommitmentCurveVesta) hPed
+    ByteTranscript.squeezePallasArray_size
+    (fun tr comm rPoint vEval a rA rand h1 h2 h3 h4 h5 h6 h7 => by
+      obtain ⟨p, t, _, _, _, _, _, _, hp, hv, _⟩ :=
+        Vesta.IPA.prove_complete hPed hU tr comm rPoint vEval a rA rand h1 h2 h3 h4 h5 h6 h7
+      exact ⟨p, t, hp, hv⟩)
+    shape tr hsat hck hUS ipaRand
+
+theorem prove_complete_of_generators {ck : BellaNova.Vesta.GeneratorParams}
+    (hpacked : ck.isValidPackedBases = true)
+    (hgens : ∀ i (hi : i < ck.gens.size), ck.gens[i].isOnCurve = true)
+    (hh : ck.h.isOnCurve = true) (hUS : ck.gens.size * 64 < USize.size)
+    (hord : ∀ (P : BellaNova.Vesta.Affine) (hP : P.isOnCurve = true), Pasta.p • P.toWeierstrass hP = 0)
+    (hU : Vesta.IPA.deriveU?.isSome = true) (shape : R1CSShape PallasFp) (tr : ByteTranscript)
+    {U : Vesta.RelaxedR1CSInstance} {W : RelaxedR1CSWitness PallasFp}
+    (hsat : Vesta.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ ck.gens.size)
+    (ipaRand : IPARandomness PallasFp := {}) :
+    ProveCompleteProp shape ck tr U W ipaRand :=
+  prove_complete (Vesta.mkPedersenHomomorphic ck hpacked hgens hh hUS hord) hU shape tr hsat hck
+    (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 64 hck) hUS) ipaRand
+
+theorem prove_complete_of_valid {ck : BellaNova.Vesta.GeneratorParams}
+    (hv : ck.Valid) (hUS : ck.gens.size * 64 < USize.size)
+    (hord : ∀ (P : BellaNova.Vesta.Affine) (hP : P.isOnCurve = true), Pasta.p • P.toWeierstrass hP = 0)
+    (hU : Vesta.IPA.deriveU?.isSome = true) (shape : R1CSShape PallasFp) (tr : ByteTranscript)
+    {U : Vesta.RelaxedR1CSInstance} {W : RelaxedR1CSWitness PallasFp}
+    (hsat : Vesta.isSatRelaxed shape ck U W = true) (hck : shape.ipaKeySize ≤ ck.gens.size)
+    (ipaRand : IPARandomness PallasFp := {}) :
+    ProveCompleteProp shape ck tr U W ipaRand :=
+  prove_complete (Vesta.mkPedersenHomomorphic_of_valid ck hv hUS hord) hU shape tr hsat hck
+    (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 64 hck) hUS) ipaRand
+
+end Vesta.RelaxedR1CSSNARK
+
+namespace CompressedSNARK
+
+abbrev ProveCompleteProp {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (recSnark : RecursiveSNARK arity)
+    (rand : CompressRandomness) : Prop :=
+  ∃ proof : CompressedSNARK arity,
+    CompressedSNARK.prove pp recSnark rand = .ok proof ∧
+    proof.zi = recSnark.zi ∧
+    CompressedSNARK.verify pp proof recSnark.i recSnark.z0 = .ok recSnark.zi ∧
+    CompressedSNARK.verifyChecked pp proof recSnark.i recSnark.z0 = .ok recSnark.zi
+
+/-- Completeness of `CompressedSNARK.prove`, `verify`, and `verifyChecked` over homomorphic Pedersen keys. -/
+theorem prove_complete {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH} {z0 : Vector VestaFp arity}
+    {k : Nat} {recSnark : RecursiveSNARK arity}
+    (hComp : pp.isValidForCompression = true)
+    (hPed1 : Pallas.PedersenHomomorphic pp.ckPrimary) (hUS1 : pp.ckPrimary.gens.size * 64 < USize.size)
+    (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary) (hUS2 : pp.ckSecondary.gens.size * 64 < USize.size)
+    (hUPallas : Pallas.IPA.deriveU?.isSome = true) (hUVesta : Vesta.IPA.deriveU?.isSome = true)
+    (hinv : IVCInvariant stepSpec pp z0 k recSnark)
+    (rand : CompressRandomness)
+    (hrand : CompressRandomness.ValidFor rand pp.shapePrimary pp.shapeSecondary) :
+    ProveCompleteProp pp recSnark rand := by
+  have hCompV := (PublicParams.isValidForCompression_iff pp).mp hComp
+  have hValidV := (PublicParams.isValid_iff pp).mp hCompV.isValid
+  have hValOk := IVCInvariant.to_validateIVCHeader_ok hinv
+  have hHeader := (CompressedSNARK.validateIVCHeader_eq_ok_iff ..).mp hValOk
+  let nifsRes := Vesta.NIFS.prove pp.digest.primary pp.shapeSecondary pp.ckSecondary
+    recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rand.rTnifsU2
+  let nifsU2 := nifsRes.1; let rU2' := nifsRes.2.1; let rW2' := nifsRes.2.2
+  have hNifs' := Vesta.NIFS.prove_verify_complete hPed2 pp.digest.primary pp.shapeSecondary
+    hinv.sat_rU2 hinv.sat_l_u2 (ivcInvariant_rU2_noWrap hinv) rand.rTnifsU2
+  have hNifsProve : Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary pp.ckSecondary
+      recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rand.rTnifsU2 = .ok (nifsU2, rU2', rW2') := hNifs'.1
+  have hNifsVerify : Vesta.NIFS.verify pp.digest.primary recSnark.rU2 recSnark.l_u2 nifsU2 = .ok rU2' := hNifs'.2.1
+  have hSat_rU2' : Vesta.isSatRelaxed pp.shapeSecondary pp.ckSecondary rU2' rW2' = true := hNifs'.2.2.1
+  let trBase := CompressedSNARK.initTranscript pp.digest recSnark.i recSnark.z0 recSnark.zi
+    recSnark.rU1 recSnark.rU2 recSnark.l_u2 nifsU2 recSnark.ri1 recSnark.ri2
+  let trPrim := trBase.absorbU64 "curve_branch" 0; let trSec := trBase.absorbU64 "curve_branch" 1
+  obtain ⟨uRand1, wRand1, hSamp1, hSatRand1⟩ :=
+    Pallas.sampleRandomSatisfyingRelaxed_of_validFor hPed1 pp.shapePrimary
+      hValidV.shapePrimary_wf hValidV.ckPrimary_min rand.randPrim hrand.1
+  obtain ⟨zkFoldPrimary, u1Star, w1Star, trP1, hRNProve1, hRNVer1, hSat1Star⟩ :=
+    Pallas.RelaxedNIFS.prove_complete hPed1 pp.shapePrimary trPrim hinv.sat_rU1 hSatRand1 rand.randPrim.rT
+  obtain ⟨snarkPrimary, trP2, hSpProve1, hSpVer1⟩ :=
+    Pallas.RelaxedR1CSSNARK.prove_complete hPed1 hUPallas pp.shapePrimary trP1 hSat1Star hCompV.ckPrimary_ipa
+      (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 64 hCompV.ckPrimary_ipa) hUS1) rand.ipaPrim
+  obtain ⟨uRand2, wRand2, hSamp2, hSatRand2⟩ :=
+    Vesta.sampleRandomSatisfyingRelaxed_of_validFor hPed2 pp.shapeSecondary
+      hValidV.shapeSecondary_wf hValidV.ckSecondary_min rand.randSec hrand.2
+  obtain ⟨zkFoldSecondary, u2Star, w2Star, trS1, hRNProve2, hRNVer2, hSat2Star⟩ :=
+    Vesta.RelaxedNIFS.prove_complete hPed2 pp.shapeSecondary trSec hSat_rU2' hSatRand2 rand.randSec.rT
+  obtain ⟨snarkSecondary, trS2, hSpProve2, hSpVer2⟩ :=
+    Vesta.RelaxedR1CSSNARK.prove_complete hPed2 hUVesta pp.shapeSecondary trS1 hSat2Star hCompV.ckSecondary_ipa
+      (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 64 hCompV.ckSecondary_ipa) hUS2) rand.ipaSec
+  let proof : CompressedSNARK arity :=
+    { rU1 := recSnark.rU1, rU2 := recSnark.rU2, l_u2 := recSnark.l_u2, nifsU2
+      zkFoldPrimary, zkFoldSecondary, snarkPrimary, snarkSecondary
+      zi := recSnark.zi, ri1 := recSnark.ri1, ri2 := recSnark.ri2 }
+  have hProveOk : CompressedSNARK.prove pp recSnark rand = .ok proof := by
+    unfold CompressedSNARK.prove
+    simp only [hComp, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    rw [hValOk]; dsimp only [bind, Except.bind]; rw [hNifsProve]; dsimp only
+    have hPrimBranch :
+        (Task.spawn fun _ => do
+          let (uRand1, wRand1) ← Pallas.sampleRandomSatisfyingRelaxed pp.shapePrimary pp.ckPrimary rand.randPrim
+          let (zkFoldPrimary, u1Star, w1Star, trP1) ← Pallas.RelaxedNIFS.prove pp.shapePrimary pp.ckPrimary trPrim
+            recSnark.rU1 recSnark.rW1 uRand1 wRand1 rand.randPrim.rT
+          let (snarkPrimary, _) ← Pallas.RelaxedR1CSSNARK.prove pp.shapePrimary pp.ckPrimary trP1 u1Star w1Star rand.ipaPrim
+          pure (zkFoldPrimary, snarkPrimary)).get = .ok (zkFoldPrimary, snarkPrimary) := by
+      dsimp only [bind, Except.bind, pure, Except.pure]
+      erw [hSamp1]; dsimp only; erw [hRNProve1]; dsimp only; erw [hSpProve1]; rfl
+    dsimp only [bind, Except.bind, pure, Except.pure]
+    erw [hPrimBranch]; dsimp only; erw [hSamp2]; dsimp only; erw [hRNProve2]; dsimp only; erw [hSpProve2]
+  have hVerProp : CompressedVerifyProp pp proof recSnark.i recSnark.z0 :=
+    ⟨hHeader, ((Vesta.NIFS.verify_eq_ok_iff pp.digest.primary recSnark.rU2 recSnark.l_u2 nifsU2 rU2').mp
+        hNifsVerify).2.2.2.1, rU2', hNifsVerify,
+      ⟨u1Star, trP1, trP2, hRNVer1, hSpVer1⟩, ⟨u2Star, trS1, trS2, hRNVer2, hSpVer2⟩⟩
+  exact ⟨proof, hProveOk, rfl,
+    (CompressedSNARK.verify_eq_ok_iff pp proof recSnark.i recSnark.z0 recSnark.zi).mpr ⟨hVerProp, rfl⟩,
+    (CompressedSNARK.verifyChecked_eq_ok_iff pp proof recSnark.i recSnark.z0 recSnark.zi).mpr ⟨hComp, hVerProp, rfl⟩⟩
+
+/-- Concrete-generator completeness of `CompressedSNARK.prove`, `verify`, and `verifyChecked`. -/
+theorem prove_complete_of_generators {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH} {z0 : Vector VestaFp arity}
+    {k : Nat} {recSnark : RecursiveSNARK arity}
+    (hComp : pp.isValidForCompression = true)
+    (hGens1 : ∀ (i : Nat) (hi : i < pp.ckPrimary.gens.size), pp.ckPrimary.gens[i].isOnCurve = true)
+    (hH1 : pp.ckPrimary.h.isOnCurve = true) (hUS1 : pp.ckPrimary.gens.size * 64 < USize.size)
+    (hOrd1 : ∀ (P : BellaNova.Pallas.Affine) (hP : P.isOnCurve = true), Pasta.q • P.toWeierstrass hP = 0)
+    (hGens2 : ∀ (i : Nat) (hi : i < pp.ckSecondary.gens.size), pp.ckSecondary.gens[i].isOnCurve = true)
+    (hH2 : pp.ckSecondary.h.isOnCurve = true) (hUS2 : pp.ckSecondary.gens.size * 64 < USize.size)
+    (hOrd2 : ∀ (P : BellaNova.Vesta.Affine) (hP : P.isOnCurve = true), Pasta.p • P.toWeierstrass hP = 0)
+    (hUPallas : Pallas.IPA.deriveU?.isSome = true) (hUVesta : Vesta.IPA.deriveU?.isSome = true)
+    (hinv : IVCInvariant stepSpec pp z0 k recSnark)
+    (rand : CompressRandomness)
+    (hrand : CompressRandomness.ValidFor rand pp.shapePrimary pp.shapeSecondary) :
+    ProveCompleteProp pp recSnark rand :=
+  have hValidV := (PublicParams.isValid_iff pp).mp
+    ((PublicParams.isValidForCompression_iff pp).mp hComp).isValid
+  prove_complete hComp
+    (Pallas.mkPedersenHomomorphic pp.ckPrimary hValidV.ckPrimary_packed hGens1 hH1 hUS1 hOrd1) hUS1
+    (Vesta.mkPedersenHomomorphic pp.ckSecondary hValidV.ckSecondary_packed hGens2 hH2 hUS2 hOrd2) hUS2
+    hUPallas hUVesta hinv rand hrand
+
+/-- Concrete-generator completeness specialized to `CompressRandomness.zero`. -/
+theorem prove_complete_zero_of_generators {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH} {z0 : Vector VestaFp arity}
+    {k : Nat} {recSnark : RecursiveSNARK arity}
+    (hComp : pp.isValidForCompression = true)
+    (hGens1 : ∀ (i : Nat) (hi : i < pp.ckPrimary.gens.size), pp.ckPrimary.gens[i].isOnCurve = true)
+    (hH1 : pp.ckPrimary.h.isOnCurve = true) (hUS1 : pp.ckPrimary.gens.size * 64 < USize.size)
+    (hOrd1 : ∀ (P : BellaNova.Pallas.Affine) (hP : P.isOnCurve = true), Pasta.q • P.toWeierstrass hP = 0)
+    (hGens2 : ∀ (i : Nat) (hi : i < pp.ckSecondary.gens.size), pp.ckSecondary.gens[i].isOnCurve = true)
+    (hH2 : pp.ckSecondary.h.isOnCurve = true) (hUS2 : pp.ckSecondary.gens.size * 64 < USize.size)
+    (hOrd2 : ∀ (P : BellaNova.Vesta.Affine) (hP : P.isOnCurve = true), Pasta.p • P.toWeierstrass hP = 0)
+    (hUPallas : Pallas.IPA.deriveU?.isSome = true) (hUVesta : Vesta.IPA.deriveU?.isSome = true)
+    (hinv : IVCInvariant stepSpec pp z0 k recSnark) :
+    ProveCompleteProp pp recSnark CompressRandomness.zero :=
+  prove_complete_of_generators hComp hGens1 hH1 hUS1 hOrd1 hGens2 hH2 hUS2 hOrd2
+    hUPallas hUVesta hinv CompressRandomness.zero
+    (CompressRandomness.ValidFor_zero pp.shapePrimary pp.shapeSecondary)
+
+/-- End-to-end IVC + compression completeness from a concrete `ExactHonestStep` trajectory. -/
+theorem proveSteps_complete_of_generators {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (hCompPP : pp.isValidForCompression = true)
+    (hGens1 : ∀ (i : Nat) (hi : i < pp.ckPrimary.gens.size), pp.ckPrimary.gens[i].isOnCurve = true)
+    (hH1 : pp.ckPrimary.h.isOnCurve = true) (hUS1 : pp.ckPrimary.gens.size * 64 < USize.size)
+    (hOrd1 : ∀ (P : BellaNova.Pallas.Affine) (hP : P.isOnCurve = true), Pasta.q • P.toWeierstrass hP = 0)
+    (hGens2 : ∀ (i : Nat) (hi : i < pp.ckSecondary.gens.size), pp.ckSecondary.gens[i].isOnCurve = true)
+    (hH2 : pp.ckSecondary.h.isOnCurve = true) (hUS2 : pp.ckSecondary.gens.size * 64 < USize.size)
+    (hOrd2 : ∀ (P : BellaNova.Vesta.Affine) (hP : P.isOnCurve = true), Pasta.p • P.toWeierstrass hP = 0)
+    (hUPallas : Pallas.IPA.deriveU?.isSome = true) (hUVesta : Vesta.IPA.deriveU?.isSome = true)
+    (traj : Nat → Vector VestaFp arity) (advs : Nat → UserH)
+    (blinds : Nat → BlindingSchedule) (extraSteps : Nat)
+    (hPre : ∀ j ≤ extraSteps, stepSpec.pre (traj j))
+    (hExact : ∀ j ≤ extraSteps, ExactHonestStep step (advs j) (traj j) (traj (j + 1)))
+    (hNoWrap : (extraSteps + 1) * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (rand : CompressRandomness)
+    (hrand : CompressRandomness.ValidFor rand pp.shapePrimary pp.shapeSecondary) :
+    ∃ (recSnark : RecursiveSNARK arity) (proof : CompressedSNARK arity),
+      RecursiveSNARK.proveSteps pp (traj 0) advs blinds extraSteps = .ok recSnark ∧
+      CompressedSNARK.prove pp recSnark rand = .ok proof ∧
+      recSnark.zi = traj (extraSteps + 1) ∧ proof.zi = traj (extraSteps + 1) ∧
+      CompressedSNARK.verify pp proof (extraSteps + 1) (traj 0) = .ok (traj (extraSteps + 1)) ∧
+      CompressedSNARK.verifyChecked pp proof (extraSteps + 1) (traj 0) = .ok (traj (extraSteps + 1)) := by
+  obtain ⟨recSnark, hRecOk, hzi, hinv, _, _⟩ :=
+    RecursiveSNARK.proveSteps_complete_exact_of_generators hComp hStep
+      hGens1 hH1 hUS1 hOrd1 hGens2 hH2 hUS2 hOrd2 traj advs blinds extraSteps hPre hExact hNoWrap
+  obtain ⟨proof, hCompOk, hProofZi, hVerOk, hVerCheckedOk⟩ :=
+    prove_complete_of_generators hCompPP hGens1 hH1 hUS1 hOrd1 hGens2 hH2 hUS2 hOrd2
+      hUPallas hUVesta hinv rand hrand
+  rw [hinv.step_eq, hinv.z0_eq, hzi] at hVerOk hVerCheckedOk
+  exact ⟨recSnark, proof, hRecOk, hCompOk, hzi, hProofZi.trans hzi, hVerOk, hVerCheckedOk⟩
+
+end CompressedSNARK
+
+end Completeness
+
+end BellaNova.Nova
+
+end

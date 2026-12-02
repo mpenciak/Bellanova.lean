@@ -1,0 +1,20 @@
+name = "bellanova"
+defaultTargets = ["BellaNova"]
+testDriver = "tests"
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "BellaNova"
+
+[[lean_lib]]
+name = "BellaNovaTests"
+
+[[lean_exe]]
+name = "tests"
+root = "BellaNovaTests.Main"
+
+[[lean_exe]]
+name = "bench"
+root = "BellaNovaTests.BenchMain"

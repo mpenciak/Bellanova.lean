@@ -1,0 +1,178 @@
+module
+
+public import BellaNovaProofs.Tactics
+public import BellaNovaProofs.Gadgets.Basic
+public import BellaNovaProofs.Gadgets.Bool
+public import BellaNovaProofs.Gadgets.Bits
+public import BellaNovaProofs.Gadgets.Poseidon
+public import BellaNova.Gadgets.Merkle
+
+/-!
+# Verification of compositional Merkle inclusion gadgets
+
+Single-pass `RelocVerified` verification (soundness + completeness + causality + `.pub`-free
+relocatability, `CircuitWP.lean` / `docs/proof-modernization-design.md` §3.4) of
+`merkleRootWith`, `assertMerkleVerifyWith`, and `assertMerkleVerifyCheckedWith` from
+`BellaNova/Gadgets/Merkle.lean` compositionally over ANY 2-to-1 hash gadget `hash2'` satisfying
+`(hash2Spec hash2).RelocVerified hash2'`, with 1-line corollaries for both materialized
+`poseidonHash2Gadget` and zero-extra-constraint `poseidonHash2CompactGadget` (R4 refinement).
+-/
+
+set_option experimental.vcgen true
+
+@[expose] public section
+
+open scoped Std.WP
+
+namespace BellaNova
+
+attribute [circuit_norm] evalShape_merkleInput evalShape_merkleVerifyInput
+
+variable {F H : Type} [FieldModel F]
+
+/-! ## Step gadget (`merkleStepWith`) -/
+
+theorem merkleStepWith_triple {hash2 : F → F → F}
+    {hash2' : Lin F × Lin F → Circuit F H (Lin F)}
+    (hh2 : (hash2Spec (F := F) (H := H) hash2).RelocVerified hash2')
+    (cur sib isRight : Lin F)
+    (post : Lin F → CMode F H → Nat → Prop) (eposts : Std.WP.EStackEnd) :
+    Std.WP.Triple (merkleStepWith hash2' cur sib isRight)
+      (fun mode n =>
+        (match mode with
+          | .sound env | .complete _ env => IsBool (isRight.eval env)
+          | .causal noPub =>
+              cur.wfBelow noPub n ∧ sib.wfBelow noPub n ∧ isRight.wfBelow noPub n) ∧
+        ∀ (r : Lin F) (m : Nat), n ≤ m →
+          (match mode with
+            | .sound env | .complete _ env =>
+                r.eval env = merkleStep hash2 (cur.eval env) (sib.eval env) (isRight.eval env)
+            | .causal noPub => r.wfBelow noPub m) →
+          post r mode m)
+      post eposts := by
+  have h2S := hh2.spec
+  have hsw (c a b : Lin F) (post' : Pair (Lin F) → CMode F H → Nat → Prop) (ep : Std.WP.EStackEnd) :
+      Std.WP.Triple (condSwap (H := H) c a b) _ post' ep :=
+    (condSwap_relocVerified (F := F) (H := H)).spec (c, (a, b)) post' ep
+  unfold condSwapSpec at hsw; unfold merkleStepWith
+  sym =>
+    vcgen [h2S, hsw]
+    all_goals tactic =>
+      clear h2S hsw; split_cmode
+      all_goals grind [hash2Spec, merkleStep]
+
+/-! ## `merkleRootWith` -/
+
+/-- Spec of `merkleRootWith`: under boolean direction bits `isRight`, outputs `merkleRoot hash2 m`. -/
+def merkleRootSpec (hash2 : F → F → F) (d : Nat) : Spec F H (MerkleInput d) Single where
+  pre m := ∀ i : Fin d, IsBool m.isRight[i]
+  post m out := out = merkleRoot hash2 m
+
+theorem merkleRootWith_relocVerified {hash2 : F → F → F}
+    {hash2' : Lin F × Lin F → Circuit F H (Lin F)}
+    (hh2 : (hash2Spec (F := F) (H := H) hash2).RelocVerified hash2') (d : Nat) :
+    (merkleRootSpec (F := F) (H := H) hash2 d).RelocVerified (merkleRootWith (d := d) hash2') := by
+  apply cwp_to_relocVerified; intro m; unfold merkleRootWith merkleRootSpec
+  let pairs : Vector (Lin F × Lin F) d := Vector.ofFn fun i : Fin d => (m.siblings[i], m.isRight[i])
+  let Inv : Nat → Lin F → CMode F H → Nat → Prop := fun i acc mode cur =>
+    match mode with
+    | .sound env | .complete _ env =>
+        (∀ j : Fin d, IsBool (m.isRight[j].eval env)) ∧
+        acc.eval env = merkleRootPrefix hash2
+          (m.siblings.map (Lin.eval env)) (m.isRight.map (Lin.eval env)) (m.leaf.eval env) i
+    | .causal noPub =>
+        acc.wfBelow noPub cur ∧
+        (∀ (j : Nat) (hj : j < d), m.siblings[j].wfBelow noPub cur) ∧
+        (∀ (j : Nat) (hj : j < d), m.isRight[j].wfBelow noPub cur)
+  have hfold := foldVec_spec m.leaf pairs (fun cur sibBit => merkleStepWith hash2' cur sibBit.1 sibBit.2)
+    Inv
+    (fun out mode cur => match mode with
+      | .sound env | .complete _ env => out.eval env = merkleRoot hash2 (evalShape (In := MerkleInput d) env m)
+      | .causal noPub => out.wfBelow noPub cur)
+    Std.WP.EStackEnd.mk
+    (fun i hi acc => by
+      have hms := merkleStepWith_triple hh2 acc pairs[i].1 pairs[i].2
+      sym =>
+        vcgen [hms]
+        all_goals tactic =>
+          clear hms; split_cmode
+          all_goals first
+            | grind
+            | (rename_i hinv hr; refine ⟨hinv.1, ?_⟩; rw [hr, hinv.2]; simp [pairs, merkleRootPrefix, Vector.getD, hi]))
+    (fun _ mode _ hinv => by cases mode with | sound _ | complete _ _ => exact hinv.2 | causal _ => exact hinv.1)
+  refine Std.WP.Triple.intro (Std.WP.Triple.entails_wp_of_pre
+    (scope_spec "merkleRoot" _ _ Std.WP.EStackEnd.mk) fun mode n hpre => hfold.le_wp mode n ?_)
+  cases mode with
+  | sound _ => exact ⟨by simpa using hpre, rfl⟩
+  | complete _ _ => exact ⟨by simpa using hpre.1, rfl⟩
+  | causal _ => exact ⟨hpre.1, hpre.2.1, hpre.2.2⟩
+
+/-! ## `assertMerkleVerifyWith` and `assertMerkleVerifyCheckedWith` -/
+
+/-- Spec of `assertMerkleVerifyWith`: assumes `isRight` bits are boolean (`pre`) and enforces
+`merkleRoot hash2 m.path = m.root` (`prop`). -/
+def assertMerkleVerifySpec (hash2 : F → F → F) (d : Nat) :
+    AssertSpec F H (MerkleVerifyInput d) where
+  pre m := ∀ i : Fin d, IsBool m.path.isRight[i]
+  prop m := merkleRoot hash2 m.path = m.root
+
+theorem assertMerkleVerifyWith_relocVerified {hash2 : F → F → F}
+    {hash2' : Lin F × Lin F → Circuit F H (Lin F)}
+    (hh2 : (hash2Spec (F := F) (H := H) hash2).RelocVerified hash2') (d : Nat) :
+    (assertMerkleVerifySpec (F := F) (H := H) hash2 d).RelocVerified
+      (assertMerkleVerifyWith (d := d) hash2') := by
+  apply cwp_to_assert_relocVerified; intro m; unfold assertMerkleVerifyWith assertMerkleVerifySpec
+  have hroot := (merkleRootWith_relocVerified hh2 d).spec m.path
+  sym => vcgen [hroot]; all_goals tactic => clear hroot; split_cmode; all_goals grind [merkleRootSpec]
+
+/-- Unconditional spec of `assertMerkleVerifyCheckedWith`: assumes nothing on the inputs (`pre := True`)
+and enforces both booleanity of every `isRight` bit AND `merkleRoot hash2 m.path = m.root`. -/
+def assertMerkleVerifyCheckedSpec (hash2 : F → F → F) (d : Nat) :
+    AssertSpec F H (MerkleVerifyInput d) where
+  prop m := (∀ i : Fin d, IsBool m.path.isRight[i]) ∧ merkleRoot hash2 m.path = m.root
+
+theorem assertMerkleVerifyCheckedWith_relocVerified {hash2 : F → F → F}
+    {hash2' : Lin F × Lin F → Circuit F H (Lin F)}
+    (hh2 : (hash2Spec (F := F) (H := H) hash2).RelocVerified hash2') (d : Nat) :
+    (assertMerkleVerifyCheckedSpec (F := F) (H := H) hash2 d).RelocVerified
+      (assertMerkleVerifyCheckedWith (d := d) hash2') := by
+  apply cwp_to_assert_relocVerified; intro m; unfold assertMerkleVerifyCheckedWith assertMerkleVerifyCheckedSpec
+  have hver := (assertMerkleVerifyWith_relocVerified hh2 d).spec m
+  sym =>
+    vcgen [hver]
+    all_goals tactic =>
+      clear hver; split_cmode
+      all_goals ((try simp only [Fin.getElem_fin, Vector.getElem_map] at *); grind [assertMerkleVerifySpec])
+
+/-! ## Concrete Poseidon-backed corollaries (materialized & `Lin.compact`, D12 / R4) -/
+
+theorem merkleRootPoseidon_relocVerified {d : Nat} (params : PoseidonParams F 3)
+    (materializePeriod : Nat := 1) :
+    (merkleRootSpec (F := F) (H := H) (poseidonHash2 params) d).RelocVerified
+      (fun m => merkleRootPoseidon params m materializePeriod) :=
+  merkleRootWith_relocVerified (poseidonHash2Gadget_relocVerified params materializePeriod) d
+theorem assertMerkleVerifyPoseidon_relocVerified {d : Nat} (params : PoseidonParams F 3)
+    (materializePeriod : Nat := 1) :
+    (assertMerkleVerifySpec (F := F) (H := H) (poseidonHash2 params) d).RelocVerified
+      (fun m => assertMerkleVerifyPoseidon params m materializePeriod) :=
+  assertMerkleVerifyWith_relocVerified (poseidonHash2Gadget_relocVerified params materializePeriod) d
+theorem assertMerkleVerifyCheckedPoseidon_relocVerified {d : Nat} (params : PoseidonParams F 3)
+    (materializePeriod : Nat := 1) :
+    (assertMerkleVerifyCheckedSpec (F := F) (H := H) (poseidonHash2 params) d).RelocVerified
+      (fun m => assertMerkleVerifyCheckedPoseidon params m materializePeriod) :=
+  assertMerkleVerifyCheckedWith_relocVerified
+    (poseidonHash2Gadget_relocVerified params materializePeriod) d
+theorem merkleRootPoseidonCompact_relocVerified {d : Nat} (params : PoseidonParams F 3) :
+    (merkleRootSpec (F := F) (H := H) (poseidonHash2 params) d).RelocVerified
+      (fun m => merkleRootPoseidonCompact params m) :=
+  merkleRootWith_relocVerified (poseidonHash2CompactGadget_relocVerified params) d
+theorem assertMerkleVerifyPoseidonCompact_relocVerified {d : Nat} (params : PoseidonParams F 3) :
+    (assertMerkleVerifySpec (F := F) (H := H) (poseidonHash2 params) d).RelocVerified
+      (fun m => assertMerkleVerifyPoseidonCompact params m) :=
+  assertMerkleVerifyWith_relocVerified (poseidonHash2CompactGadget_relocVerified params) d
+theorem assertMerkleVerifyCheckedPoseidonCompact_relocVerified {d : Nat}
+    (params : PoseidonParams F 3) :
+    (assertMerkleVerifyCheckedSpec (F := F) (H := H) (poseidonHash2 params) d).RelocVerified
+      (fun m => assertMerkleVerifyCheckedPoseidonCompact params m) :=
+  assertMerkleVerifyCheckedWith_relocVerified (poseidonHash2CompactGadget_relocVerified params) d
+end BellaNova
