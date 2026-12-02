@@ -168,7 +168,7 @@ All new modules live under `proofs/BellaNovaProofs/Nova/Protocol/` and are expor
 
 | Wave | Module | Scope & Deliverable |
 | :--- | :--- | :--- |
-| **`I1`** | `Nova/Protocol/Foundations.lean` | Pin `VCVio` in `proofs/lakefile.toml`; re-export core `VCVio` modules; provide diamond-free `FieldModel` ↔ `FinEnum`/`Fintype`/`SampleableType` (`PallasFp`, `VestaFp`, `PallasFpˣ`, `VestaFpˣ`), `FieldModel.moduleOfOrderDvd`, and the `commitBlindedAffine` = `VectorPedersen.commitValue` bridge. |
+| **`I1`** *(Done, `RG-3`)* | `Nova/Protocol/Foundations.lean` | Pin `VCVio` in `proofs/lakefile.toml`; re-export core `VCVio` modules; provide diamond-free `FieldModel` ↔ `FinEnum`/`Fintype`/`SampleableType` (`PallasFp`, `VestaFp`, `PallasFpˣ`, `VestaFpˣ`), `FieldModel.moduleOfOrderDvd`, and the `commitBlindedAffine` = `VectorPedersen.commitValue` bridge. |
 | **`I2a`** | `Nova/Protocol/PedersenSecurity.lean` | Specialize `VectorPedersen.{correct,perfectlyHiding,bindingAdvantage_le_relation,bindingAdvantage_le_dlog}` and `DiscreteLogRelation.{experiment_le,queryBasis_empty_evalDistEq_uniform}` to `LawfulCommitmentCurve`, `Pallas`, and `Vesta`. |
 | **`I2b`** | `Nova/Protocol/NIFSSecurity.lean` | Prove 3-special soundness (`KSpeciallySoundAt` $\to$ witness or `RelationWitness`) for single-step `NIFS` and `RelaxedNIFS`, plus distributional OTP witness-masking `EvalDistEq` for `RelaxedNIFS` from `otpMaskMap_bijective`. |
 | **`I2c`** | `Nova/Protocol/IPASecurity.lean` | Prove `(2, 5^k, 2)` `Rewinding.thresholdFinder` extraction ($\to$ multilinear opening or `RelationWitness` via `RelationWitness.discharge`) and `RelTriple` `PerfectHVZK` (`ζ_zk = 0`) for `IPACore` (`Pallas.IPA`, `Vesta.IPA`). |

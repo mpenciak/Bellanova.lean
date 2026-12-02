@@ -44,5 +44,6 @@ public import BellaNovaProofs.Nova.Sumcheck
 public import BellaNovaProofs.Nova.RelaxedNIFS
 public import BellaNovaProofs.Nova.IPA
 public import BellaNovaProofs.Nova.CompressedSNARK
+public import BellaNovaProofs.Nova.Protocol.Foundations
 public import BellaNovaProofs.Gadgets.Transcript
 public import BellaNovaProofs.Examples.Refinement

@@ -13,7 +13,7 @@ Downstream applications implement the `BellaNova.Nova.StepCircuit` typeclass (in
 | Package | Path | Dependencies | Contents |
 | :--- | :--- | :--- | :--- |
 | **`bellanova`** | `./lakefile.toml` | **Zero external packages** (Lean `v4.36.0` stdlib + 1-line inline C `__uint128_t` `mulHi`) | `BellaNova/{Field,Util,Curve,Circuit,Gadgets,Nova}` + `BellaNovaTests` (`lake test`, `lake exe bench`) |
-| **`bellanovaProofs`** | `./proofs/lakefile.toml` | `bellanova` (`path = ".."`), `mathlib @ v4.36.0` | `BellaNovaProofs/*`: Lucas primality certificates, `ZMod` & Weierstrass curve bridges, `Std.WP`/`vcgen` + `SymM` `circuit_verify`, verified gadgets, MSM, Nova IVC, and `CompressedSNARK` |
+| **`bellanovaProofs`** | `./proofs/lakefile.toml` | `bellanova` (`path = ".."`), `VCVio`, `mathlib @ v4.36.0` | `BellaNovaProofs/*`: Lucas primality certificates, `ZMod` & Weierstrass curve bridges, `Std.WP`/`vcgen` + `SymM` `circuit_verify`, verified gadgets, MSM, Nova IVC, `CompressedSNARK`, and `VCVio` protocol bridges |
 
 Every theorem in `BellaNovaProofs` compiles with `--wfail`, zero `sorry` / `admit` / `native_decide` / `bv_decide` / custom `axiom`s, zero `maxHeartbeats` / `maxRecDepth` overrides, and depends strictly on Lean's three standard axioms (`[propext, Classical.choice, Quot.sound]`).
 

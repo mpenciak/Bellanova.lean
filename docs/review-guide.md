@@ -10,6 +10,15 @@ A per-commit checklist of the top-level items that warrant human verification an
 
 ---
 
+## [RG-3] Wire VCVio into bellanovaProofs and add Nova protocol foundations (I1) (2026-12-02)
+
+Completes Wave `I1` of `docs/nova-protocol-security-design.md` (`D17`): wires `Verified-zkEVM/VCVio` into `bellanovaProofs` (`proofs/lakefile.toml`) and implements the algebraic/typeclass foundation bridge in `proofs/BellaNovaProofs/Nova/Protocol/Foundations.lean`.
+
+- **Proofs-only Lake dependency & `D16` axiom hygiene (`proofs/lakefile.toml`, `proofs/lake-manifest.json`, `lakefile.toml`)**:
+  Verify `bellanova` (`./lakefile.toml`) remains completely untouched with zero external dependencies (`D1`), `proofs/lakefile.toml` pins `VCVio` at `e67ca152d12e319fbb1d733c5b4d5431f06ea2e8` sharing the exact `mathlib @ v4.36.0` revision (`fc4f59e577feb1a4956671bc04ac18aaaf8cd842`), and all imported `VCVio` theorems (`VectorPedersen`, `DiscreteLogRelation`, `Rewinding.thresholdFinder_sound`, `FiatShamir.euf_cma_bound`, `prEvent_eval_eq_zero_univ_le_div`) depend solely on `[propext, Classical.choice, Quot.sound]`.
+- **`FieldModel`, Pasta `$ᵗ` samplers, & `VectorPedersen` bridges (`proofs/BellaNovaProofs/Nova/Protocol/Foundations.lean`, `proofs/BellaNovaProofs.lean`)**:
+  Verify `FieldModel.equivFin` / `finEnum` (kept as named `@[instance_reducible]` definitions to avoid colliding with `VCVio`'s `FinEnum (ZMod n)`), `O(1)` `FieldModel.equivFinUnits` / `unitsFinEnum` (`Fin (modulus F - 1) ≃ Fˣ`, avoiding `O(p)` `Subtype.finEnum` enumeration), global `FinEnum` instances for `PallasFp`, `VestaFp`, `PallasFpˣ`, and `VestaFpˣ` (`pasta_sampleable_fullSupport`), definitional `FieldModel.moduleOfOrderDvd` (`r • P = (FieldModel.toNat r) • P`), and `commitBlindedAffine_eq_vectorPedersen` (`pallas_*` / `vesta_*`).
+
 ## [RG-2] Add Nova cryptographic protocol security blueprint and VCVio decision (2026-12-02)
 
 Migrates the Nova protocol cryptographic verification survey, decision (`D17`), boundary proposals (`P1`–`P4`), and 4-wave execution blueprint (`I1`–`I4`) into `BellaNova.lean`.
