@@ -8,10 +8,11 @@ Read `README.md` and the design notes in `docs/` in full:
 2. `docs/`: the design notes, split by topic:
    - `docs/README.md`: overview, entry statuses, and current state.
    - `docs/requirements.md`: settled requirements (`R1`–`R4`).
-   - `docs/decisions.md`: confirmed design decisions (`D1`–`D16`).
+   - `docs/decisions.md`: confirmed design decisions (`D1`–`D17`).
    - `docs/open-questions.md`: proposals (`P`), unreviewed implementation choices (`I`), and open questions (`Q`).
    - `docs/gadget-guide.md`: authoring, profiling, and verifying R1CS gadgets and `StepCircuit`s.
    - `docs/compressed-snark-design.md`: zero-knowledge Spartan + IPA `CompressedSNARK` specification.
+   - `docs/nova-protocol-security-design.md`: cryptographic protocol security blueprint (`VCVio`, completeness, interactive/ROM knowledge soundness, HVZK & programmable-ROM ZK).
    - `docs/proof-modernization-design.md`: authoritative proof-automation architecture (`Std.WP`/`vcgen`, `@[circuit_norm]`, `@[circuit_sym]`, `circuit_sym_simp`, `circuit_verify`, `@[grind]`, proof-side curve/Nova models).
    - `docs/benchmarks.md`: field, curve, Pippenger MSM, and Nova benchmarks.
    - `docs/prior-art.md`: surveyed external projects (read when relevant).

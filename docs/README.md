@@ -14,11 +14,12 @@ Every entry in `requirements.md`, `decisions.md`, and `open-questions.md` carrie
 ## Files in `docs/`
 
 - [requirements.md](requirements.md): settled requirements (`R1`–`R4`).
-- [decisions.md](decisions.md): confirmed architectural decisions (`D1`–`D16`).
-- [open-questions.md](open-questions.md): proposals (`P`), unreviewed choices (`I`), and open questions (`Q`).
+- [decisions.md](decisions.md): confirmed architectural decisions (`D1`–`D17`).
+- [open-questions.md](open-questions.md): proposals (`P1`–`P4`), unreviewed choices (`I`), and open questions (`Q`).
 - [TODO.md](TODO.md): planned work and future optimization/verification items.
 - [gadget-guide.md](gadget-guide.md): practical guide to building, profiling, and verifying R1CS gadgets and `StepCircuit`s.
 - [compressed-snark-design.md](compressed-snark-design.md): zero-knowledge Spartan + IPA `CompressedSNARK` design & wire format (`"BNVACS01"`).
+- [nova-protocol-security-design.md](nova-protocol-security-design.md): cryptographic protocol security blueprint (`VCVio`, completeness, interactive/ROM knowledge soundness, HVZK & programmable-ROM ZK; Milestone `I`).
 - [proof-modernization-design.md](proof-modernization-design.md): `Std.WP`/`vcgen`, `@[circuit_norm]`, `@[circuit_sym]`, `circuit_sym_simp`, `circuit_verify`, `@[grind]`, and proof-side curve/Nova models.
 - [benchmarks.md](benchmarks.md): Pasta field, curve, Pippenger MSM, and Nova IVC/`CompressedSNARK` benchmarks.
 - [prior-art.md](prior-art.md): surveyed external Lean and Rust ZK libraries.

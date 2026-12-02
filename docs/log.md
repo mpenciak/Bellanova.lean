@@ -1,3 +1,4 @@
 # Design Log
 
 - **2026-12-02**: Initialized standalone `BellaNova.lean` repository (`bellanova` zero-dependency runtime library + `bellanovaProofs` Mathlib verification suite, `RG-1`), exposing the `BellaNova.Nova.StepCircuit` typeclass, `LawfulStepCircuit.of_relocVerified`, `DomainTag.appCustomTag`, `@[circuit_norm]`/`@[circuit_sym]`/`circuit_sym_simp`/`circuit_verify`, and `"bellanova/nova/..."` / `"BNVACS01"` protocol tags (`D1`–`D16`).
+- **2026-12-02**: Surveyed Lean 4 cryptographic protocol verification libraries (`VCVio`, `ArkLib`, `SampCert`, `formal-snarks-project`, `ZkLinalg`), confirmed `D17` (adopting `Verified-zkEVM/VCVio` in `bellanovaProofs` without `ArkLib`), and authored the Milestone `I` Nova cryptographic protocol security blueprint in `docs/nova-protocol-security-design.md` with boundary proposals `P1`–`P4` (`RG-2`).
