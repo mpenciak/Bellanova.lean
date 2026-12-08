@@ -17,6 +17,91 @@ namespace BellaNova.Nova.Protocol
 open BellaNova BellaNova.Nova OracleComp OracleSpec
 open scoped ENNReal
 
+section Helpers
+
+/-- Generic `VectorPedersen` binding-to-`DiscreteLogRelation` and `dlogExperiment` reduction
+parameterized by an opaque field cardinality `q` (`Fintype.card F = q`). -/
+private theorem pedersen_binding_le_dlog
+    {F G : Type} [Field F] [Fintype F] [DecidableEq F] [SampleableType F]
+    [AddCommGroup G] [Module F G] [DecidableEq G]
+    {q : Nat} (hcard : Fintype.card F = q)
+    (n : Nat) (g : G) (hg : g ≠ 0)
+    (binder : CommitmentScheme.BindingAdversary (Option (Fin n) → G) (Fin n → F) G F) :
+    (VectorPedersen.scheme (VectorPedersen.uniformSetup (F := F) (ι := Fin n) g)).bindingAdvantage binder ≤
+      Pr{let b ← DiscreteLogRelation.plainExperiment g
+          (VectorPedersen.bindingReduction binder)}[b = true] ∧
+    (VectorPedersen.scheme (VectorPedersen.uniformSetup (F := F) (ι := Fin n) g)).bindingAdvantage binder ≤
+      Pr{let b ← DiffieHellman.dlogExperiment g
+          (DiscreteLogRelation.plainReduction (VectorPedersen.bindingReduction binder))}[b = true] +
+        1 / (q : ℝ≥0∞) := by
+  have hrel := VectorPedersen.bindingAdvantage_le_relation (F := F) (ι := Fin n) (G := G) g binder
+  have hdlog := VectorPedersen.bindingAdvantage_le_dlog (F := F) (ι := Fin n) (G := G) g hg binder
+  rw [hcard] at hdlog
+  exact ⟨by convert hrel, by convert hdlog⟩
+
+/-- Generic `DiscreteLogRelation.plainExperiment` to `DiffieHellman.dlogExperiment` reduction
+parameterized by an opaque field cardinality `q` (`Fintype.card F = q`). -/
+private theorem dlr_le_dlogExperiment
+    {ι F G : Type} [FinEnum ι] [Field F] [Fintype F] [DecidableEq F] [SampleableType F]
+    [AddCommGroup G] [Module F G] [DecidableEq G]
+    {q : Nat} (hcard : Fintype.card F = q)
+    (g : G) (hg : g ≠ 0)
+    (adv : DiscreteLogRelation.Adversary F G ι unifSpec) :
+    Pr{let b ← DiscreteLogRelation.plainExperiment g adv}[b = true] ≤
+      Pr{let b ← DiffieHellman.dlogExperiment g (DiscreteLogRelation.plainReduction adv)}[b = true] +
+        1 / (q : ℝ≥0∞) := by
+  have h := DiscreteLogRelation.experiment_le
+    (F := F) (G := G) (ι := ι)
+    DiscreteLogRelation.plainImpl () g hg (DiscreteLogRelation.plainAdversary adv)
+  rwa [hcard] at h
+
+/-- Generic `LawfulCommitmentCurve` Vector Pedersen perfect hiding lifted from `G` back to `Comm`
+via any left-inverse `ofG` on canonical on-curve points. -/
+private theorem pedersen_perfectlyHiding
+    {F Comm Jac CK StdInst RelInst G : Type}
+    [FieldModel F] [TranscriptField F] [SampleableType F]
+    [AddCommGroup G] [C : LawfulCommitmentCurve F Comm Jac CK StdInst RelInst G]
+    {ck : CK} (hKey : LawfulCommitmentKey (C := C) ck)
+    (ofG : G → Comm) (hofG : ∀ p, C.ipaOps.affineIsOnCurve p = true → ofG (C.toG p) = p)
+    (hBlind : C.ckH ck ≠ C.ipaOps.affineInf)
+    {q : Nat} (hCard : Nat.card G = q) (hMod : FieldModel.modulus F = q)
+    {n : Nat} (hlen : n ≤ (C.ckGens ck).size)
+    (v₁ v₂ : Array F) (hv₁ : v₁.size = n) (hv₂ : v₂.size = n) :
+    (C.commitBlindedAffine ck v₁ <$> ($ᵗ F)) =ᵈ
+      (C.commitBlindedAffine ck v₂ <$> ($ᵗ F)) := by
+  let : Module F G := FieldModel.moduleOfOrderDvd hKey.order_dvd
+  let : DecidableEq G := Classical.typeDecidableEq _
+  have hne : C.toG (C.ckH ck) ≠ 0 := fun hz =>
+    hBlind (C.toG_injective hKey.h_onCurve C.inf_onCurve (hz.trans C.inf_toG.symm))
+  have hbij : Function.Bijective (fun r : F => r • C.toG (C.ckH ck)) :=
+    FieldModel.smul_bijective_of_card_eq hKey.order_dvd (hCard.trans hMod.symm) hne
+  let gs : Fin n → G :=
+    fun i => C.toG ((C.ckGens ck)[i.val]'(lt_of_lt_of_le i.isLt hlen))
+  have hph := VectorPedersen.perfectlyHiding (F := F) gs (C.toG (C.ckH ck)) hbij
+  have heq : ∀ (v : Array F) (hv : v.size = n) (r : F),
+      C.toG (C.commitBlindedAffine ck v r) =
+        @VectorPedersen.commitValue F G (Fin n) FinEnum.instFintype _ _ _
+          gs (C.toG (C.ckH ck)) (fun i : Fin n => v[i.val]'(hv ▸ i.isLt)) r := fun v hv r => by
+    convert commitBlindedAffine_eq_vectorPedersen hKey hlen v hv r
+  have hdist :
+      (letI : MeasurableSpace G := ⊤
+       evalDist ((fun r : F => C.toG (C.commitBlindedAffine ck v₁ r)) <$> ($ᵗ F)) =
+       evalDist ((fun r : F => C.toG (C.commitBlindedAffine ck v₂ r)) <$> ($ᵗ F))) := by
+    have h := hph (fun i => i.elim (C.toG (C.ckH ck)) gs) (by simp [VectorPedersen.scheme])
+      (fun i : Fin n => v₁[i.val]'(hv₁ ▸ i.isLt)) (fun i : Fin n => v₂[i.val]'(hv₂ ▸ i.isLt))
+    simpa only [VectorPedersen.scheme, map_eq_bind_pure_comp, Function.comp_def, bind_assoc,
+      pure_bind, Option.elim, ← heq v₁ hv₁, ← heq v₂ hv₂] using h
+  have heqG :
+      ((fun r : F => C.toG (C.commitBlindedAffine ck v₁ r)) <$> ($ᵗ F)) =ᵈ
+        ((fun r : F => C.toG (C.commitBlindedAffine ck v₂ r)) <$> ($ᵗ F)) :=
+    evalDistEq_iff_evalDist_eq.mpr hdist
+  have hleft : ∀ (v : Array F) (hv : v.size = n) (r : F),
+      ofG (C.toG (C.commitBlindedAffine ck v r)) = C.commitBlindedAffine ck v r := fun v hv r =>
+    hofG _ (hKey.commitBlindedAffine_isOnCurve v r (hv ▸ hlen))
+  simpa only [Functor.map_map, Function.comp_def, hleft v₁ hv₁, hleft v₂ hv₂] using heqG.map ofG
+
+end Helpers
+
 
 /-! ## Section 3: Knowledge Soundness (`D18`, `D20`, Deliverable 2) -/
 
@@ -40,7 +125,9 @@ theorem pallas_pedersen_binding_le_dlog (n : Nat)
         Pr{let b ← DiffieHellman.dlogExperiment g
             (DiscreteLogRelation.plainReduction (VectorPedersen.bindingReduction binder))}[b = true] +
           1 / (Pasta.q : ℝ≥0∞) := by
-  sorry
+  let : Module VestaFp Pallas.PallasCurve := FieldModel.moduleOfOrderDvd hord
+  let : DecidableEq Pallas.PallasCurve := Classical.typeDecidableEq _
+  exact pedersen_binding_le_dlog card_vestaFp n g hg
 
 /-- **Vesta Vector Pedersen Binding → `DiscreteLogRelation` & `dlogExperiment` (`I2a`, `D20`)**. -/
 theorem vesta_pedersen_binding_le_dlog (n : Nat)
@@ -57,7 +144,9 @@ theorem vesta_pedersen_binding_le_dlog (n : Nat)
         Pr{let b ← DiffieHellman.dlogExperiment g
             (DiscreteLogRelation.plainReduction (VectorPedersen.bindingReduction binder))}[b = true] +
           1 / (Pasta.p : ℝ≥0∞) := by
-  sorry
+  let : Module PallasFp Vesta.VestaCurve := FieldModel.moduleOfOrderDvd hord
+  let : DecidableEq Vesta.VestaCurve := Classical.typeDecidableEq _
+  exact pedersen_binding_le_dlog card_pallasFp n g hg
 
 /-- **General Pallas `DiscreteLogRelation` → `DiffieHellman.dlogExperiment` Reduction (`I2a`, `D20`)**:
 any `DiscreteLogRelation.Adversary` on `Pallas.PallasCurve` over any finite basis index `ι` (including
@@ -72,7 +161,9 @@ theorem pallas_dlr_le_dlogExperiment {ι : Type} [FinEnum ι]
       Pr{let b ← DiscreteLogRelation.plainExperiment g adv}[b = true] ≤
         Pr{let b ← DiffieHellman.dlogExperiment g (DiscreteLogRelation.plainReduction adv)}[b = true] +
           1 / (Pasta.q : ℝ≥0∞) := by
-  sorry
+  let : Module VestaFp Pallas.PallasCurve := FieldModel.moduleOfOrderDvd hord
+  let : DecidableEq Pallas.PallasCurve := Classical.typeDecidableEq _
+  exact dlr_le_dlogExperiment card_vestaFp g hg
 
 /-- **General Vesta `DiscreteLogRelation` → `DiffieHellman.dlogExperiment` Reduction (`I2a`, `D20`)**. -/
 theorem vesta_dlr_le_dlogExperiment {ι : Type} [FinEnum ι]
@@ -84,7 +175,9 @@ theorem vesta_dlr_le_dlogExperiment {ι : Type} [FinEnum ι]
       Pr{let b ← DiscreteLogRelation.plainExperiment g adv}[b = true] ≤
         Pr{let b ← DiffieHellman.dlogExperiment g (DiscreteLogRelation.plainReduction adv)}[b = true] +
           1 / (Pasta.p : ℝ≥0∞) := by
-  sorry
+  let : Module PallasFp Vesta.VestaCurve := FieldModel.moduleOfOrderDvd hord
+  let : DecidableEq Vesta.VestaCurve := Classical.typeDecidableEq _
+  exact dlr_le_dlogExperiment card_pallasFp g hg
 
 /-- **ROM Generator-Oracle Basis Indistinguishability (`I2a`, `D20` item 3)**:
 querying a fresh group-valued random oracle on distinct generator labels `(G_0..G_{n-1}, H, U_ipa)`
@@ -98,7 +191,7 @@ theorem rom_generator_setup_evalDistEq
     (g : G) (hbij : Function.Bijective (· • g : F → G)) :
     (simulateQ (κ →ₒ G).randomOracle (DiscreteLogRelation.queryBasis (G := G) labels)).run' ∅ =ᵈ
       ((fun (x : ι → F) i => x i • g) <$> ($ᵗ (ι → F))) := by
-  sorry
+  exact DiscreteLogRelation.queryBasis_empty_evalDistEq_scalar labels hinj g hbij
 
 /-! ## Section 4: Zero-Knowledge — Layer A (`PerfectHVZK` & $\mathcal{S}_{\text{Comp}}$) & Layer B ($\mathcal{S}_{\text{IVC}}$) (`D19`, Deliverable 3) -/
 
@@ -119,7 +212,11 @@ theorem pallas_pedersen_perfectlyHiding
     (v₁ v₂ : Array VestaFp) (hv₁ : v₁.size = n) (hv₂ : v₂.size = n) :
     (BellaNova.Pallas.commitBlindedAffine ck v₁ <$> ($ᵗ VestaFp)) =ᵈ
       (BellaNova.Pallas.commitBlindedAffine ck v₂ <$> ($ᵗ VestaFp)) := by
-  sorry
+  exact pedersen_perfectlyHiding hPed BellaNova.Pallas.Affine.ofWeierstrass
+    (fun p hp => by
+      change BellaNova.Pallas.Affine.ofWeierstrass (Pallas.toMathlib p) = p
+      rw [Pallas.toMathlib_eq_toWeierstrass hp, BellaNova.Pallas.Affine.ofWeierstrass_toWeierstrass p hp])
+    hBlind hCard rfl hlen v₁ v₂ hv₁ hv₂
 
 /-- **Vesta Vector Pedersen Perfect Hiding (`I2a`, `D19`, `Finding 8`)**:
 exact cycle dual on prime-order `VestaCurve` (`Nat.card Vesta.VestaCurve = Pasta.p`, `ck.h ≠ .inf`)
@@ -132,7 +229,11 @@ theorem vesta_pedersen_perfectlyHiding
     (v₁ v₂ : Array PallasFp) (hv₁ : v₁.size = n) (hv₂ : v₂.size = n) :
     (BellaNova.Vesta.commitBlindedAffine ck v₁ <$> ($ᵗ PallasFp)) =ᵈ
       (BellaNova.Vesta.commitBlindedAffine ck v₂ <$> ($ᵗ PallasFp)) := by
-  sorry
+  exact pedersen_perfectlyHiding hPed BellaNova.Vesta.Affine.ofWeierstrass
+    (fun p hp => by
+      change BellaNova.Vesta.Affine.ofWeierstrass (Vesta.toMathlib p) = p
+      rw [Vesta.toMathlib_eq_toWeierstrass hp, BellaNova.Vesta.Affine.ofWeierstrass_toWeierstrass p hp])
+    hBlind hCard rfl hlen v₁ v₂ hv₁ hv₂
 
 end BellaNova.Nova.Protocol
 
