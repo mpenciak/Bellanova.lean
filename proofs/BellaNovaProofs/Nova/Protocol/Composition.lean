@@ -537,10 +537,10 @@ experiment outputs a non-trivial discrete-log relation on `pp`'s **fixed** IPA b
 Poseidon collision-resistance advantages of the two explicit reductions.
 
 The discrete-log term is a probability about the concrete `pp`, not an advantage against a sampled
-instance. `romExtraction_dlrHit_le_dlogExperiment` bounds the corresponding term by a discrete-log
-advantage when the whole basis is sampled inside the experiment; it does not apply as stated to
-`pp`, whose generators are derived by hashing and whose IPA generator `u` is one fixed point. The
-reduction for that setting is not stated here (`Q5` in `docs/open-questions.md`). -/
+instance. When the commitment keys `(ckPrimary, ckSecondary)` are sampled uniformly with the fixed
+IPA generators `(uPallas, uVesta)` as base generators, `compressedSNARK_sampledBasis_dlr_le_dlog`
+bounds the combined Pallas and Vesta relation-hit probability directly by `DiffieHellman.dlogExperiment`
+(`D29`, `Q5`). -/
 noncomputable def endToEndKnowledgeError {arity : Nat} {UserH : Type}
     {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
     {pp : PublicParams arity UserH}
@@ -650,6 +650,180 @@ theorem compressedSNARK_endToEnd_soundness
         (rewinder pp.shapePrimary pp.shapeSecondary) hNIFS := by
   sorry
 
+/-- **Trivial-Precondition Paper-Parity Corollary (`D30`, `Q6`)**: when `stepSpec.pre` holds
+unconditionally (`∀ z, stepSpec.pre z`, e.g. `stepSpec.pre := fun _ => True`), the precondition
+and preservation hypotheses of `compressedSNARK_endToEnd_soundness` drop away, yielding the
+direct Nova paper statement for `StepChain stepSpec.post`. -/
+theorem compressedSNARK_endToEnd_soundness_trivialPre
+    {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    (hPreTrue : ∀ z, stepSpec.pre z)
+    {pp : PublicParams arity UserH}
+    (dec : AugmentedDecoder stepSpec pp)
+    (hGen : ValidNovaCompressionGenerators pp)
+    {uPallas : BellaNova.Pallas.Affine} (hUP : Pallas.IPA.deriveU? = some uPallas)
+    {uVesta : BellaNova.Vesta.Affine} (hUV : Vesta.IPA.deriveU? = some uVesta)
+    (Q N : Nat)
+    {rewinder : (shapePrimary : R1CSShape VestaFp) → (shapeSecondary : R1CSShape PallasFp) →
+      GroupBlindROMRewinder NovaROAns
+        (Nat × Vector VestaFp arity × ErasedCompressedSNARK arity)
+        (CompressionBoundaryOutcome shapePrimary.ipaKeySize shapeSecondary.ipaKeySize)}
+    (hRew : CompressionBoundaryRewinderSpec arity Q rewinder)
+    (prover : OracleComp (unifSpec + NovaROSpec)
+      (Nat × Vector VestaFp arity × CompressedSNARK arity))
+    (hQ : IsROQueryBound prover Q)
+    {ε_nifs : ℝ≥0∞}
+    (hNIFS : IVCNIFSKnowledgeAssumption dec
+      (boundaryExperiment pp prover (rewinder pp.shapePrimary pp.shapeSecondary)) ε_nifs) :
+    Pr{let x ← runCompressedSNARKROMGame pp prover}[
+        ∃ numSteps z0 p, x = some (numSteps, z0, p) ∧ numSteps ≤ N ∧
+          ¬ StepChain stepSpec.post numSteps z0 p.zi] ≤
+      endToEndKnowledgeError hGen uPallas uVesta Q N prover
+        (rewinder pp.shapePrimary pp.shapeSecondary) hNIFS := by
+  have h := compressedSNARK_endToEnd_soundness dec (fun _ z' _ _ => hPreTrue z')
+    hGen hUP hUV Q N hRew prover hQ hNIFS
+  simpa [hPreTrue] using h
+
+/-- Build a `Pallas.GeneratorParams` (with matching `packedBases`) from a Weierstrass IPA basis
+`Option (Fin k) ⊕ Unit → Pallas.PallasCurve` (`D29`). -/
+noncomputable def pallasKeyFromBasis {k : Nat}
+    (basis : Option (Fin k) ⊕ Unit → Pallas.PallasCurve) : BellaNova.Pallas.GeneratorParams :=
+  BellaNova.Pallas.GeneratorParams.ofGens
+    (Array.ofFn fun i : Fin k => BellaNova.Pallas.Affine.ofWeierstrass (basis (.inl (some i))))
+    (BellaNova.Pallas.Affine.ofWeierstrass (basis (.inl none)))
+
+/-- Build a `Vesta.GeneratorParams` (with matching `packedBases`) from a Weierstrass IPA basis
+`Option (Fin k) ⊕ Unit → Vesta.VestaCurve` (`D29`). -/
+noncomputable def vestaKeyFromBasis {k : Nat}
+    (basis : Option (Fin k) ⊕ Unit → Vesta.VestaCurve) : BellaNova.Vesta.GeneratorParams :=
+  BellaNova.Vesta.GeneratorParams.ofGens
+    (Array.ofFn fun i : Fin k => BellaNova.Vesta.Affine.ofWeierstrass (basis (.inl (some i))))
+    (BellaNova.Vesta.Affine.ofWeierstrass (basis (.inl none)))
+
+/-- Replace `pp0`'s commitment keys `(ckPrimary, ckSecondary)` via `PublicParams.fromComponents`
+with keys constructed from sampled Pallas and Vesta bases (falling back to `pp0` only if `pp0`
+itself fails `fromComponents`, which never occurs for valid compression parameters) (`D29`). -/
+noncomputable def publicParamsWithSampledBases {arity : Nat} {UserH : Type}
+    (pp0 : PublicParams arity UserH)
+    (basisP : Option (Fin pp0.shapePrimary.ipaKeySize) ⊕ Unit → Pallas.PallasCurve)
+    (basisS : Option (Fin pp0.shapeSecondary.ipaKeySize) ⊕ Unit → Vesta.VestaCurve) :
+    PublicParams arity UserH :=
+  let ckP := pallasKeyFromBasis basisP
+  let ckS := vestaKeyFromBasis basisS
+  (PublicParams.fromComponents pp0.compiledPrimary pp0.compiledSecondary pp0.compiledStep
+    pp0.stepOutWires ckP ckS).toOption.getD pp0
+
+/-- Explicit 1-shot Pallas `DiffieHellman.DLogAdversary` for the sampled-basis `CompressedSNARK`
+compression boundary (`D29`, `Q5`): samples the Secondary Vesta basis freshly and runs
+`dlogAdversaryOfFixedUROMExperiment` on the Primary Pallas basis with fixed IPA generator `gP`. -/
+noncomputable def sampledBasisPallasDLogAdversary {arity : Nat} {UserH : Type}
+    (pp0 : PublicParams arity UserH)
+    (hOrdP : ∀ P : Pallas.PallasCurve, Pasta.q • P = 0)
+    (hOrdS : ∀ P : Vesta.VestaCurve, Pasta.p • P = 0)
+    (uVestaW : Vesta.VestaCurve)
+    (mkProver : PublicParams arity UserH →
+      OracleComp (unifSpec + NovaROSpec)
+        (Nat × Vector VestaFp arity × CompressedSNARK arity))
+    (rewinder : GroupBlindROMRewinder NovaROAns
+      (Nat × Vector VestaFp arity × ErasedCompressedSNARK arity)
+      (CompressionBoundaryOutcome pp0.shapePrimary.ipaKeySize pp0.shapeSecondary.ipaKeySize)) :
+    DiffieHellman.DLogAdversary VestaFp Pallas.PallasCurve :=
+  letI : Module VestaFp Pallas.PallasCurve := FieldModel.moduleOfOrderDvd hOrdP
+  letI : Module PallasFp Vesta.VestaCurve := FieldModel.moduleOfOrderDvd hOrdS
+  fun gP Y => do
+    let y ← $ᵗ (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp)
+    let basisS : Option (Fin pp0.shapeSecondary.ipaKeySize) ⊕ Unit → Vesta.VestaCurve := fun
+      | .inl j => y j • uVestaW
+      | .inr () => uVestaW
+    dlogAdversaryOfFixedUROMExperiment projNovaROAns
+      (fun basisP =>
+        let pp := publicParamsWithSampledBases pp0 basisP basisS
+        compressedSNARKROMGame pp (mkProver pp))
+      rewinder
+      (fun | .pallasDLR c => some c | _ => none)
+      gP Y
+
+/-- Explicit 1-shot Vesta `DiffieHellman.DLogAdversary` for the sampled-basis `CompressedSNARK`
+compression boundary (`D29`, `Q5`), symmetric to `sampledBasisPallasDLogAdversary`. -/
+noncomputable def sampledBasisVestaDLogAdversary {arity : Nat} {UserH : Type}
+    (pp0 : PublicParams arity UserH)
+    (hOrdP : ∀ P : Pallas.PallasCurve, Pasta.q • P = 0)
+    (hOrdS : ∀ P : Vesta.VestaCurve, Pasta.p • P = 0)
+    (uPallasW : Pallas.PallasCurve)
+    (mkProver : PublicParams arity UserH →
+      OracleComp (unifSpec + NovaROSpec)
+        (Nat × Vector VestaFp arity × CompressedSNARK arity))
+    (rewinder : GroupBlindROMRewinder NovaROAns
+      (Nat × Vector VestaFp arity × ErasedCompressedSNARK arity)
+      (CompressionBoundaryOutcome pp0.shapePrimary.ipaKeySize pp0.shapeSecondary.ipaKeySize)) :
+    DiffieHellman.DLogAdversary PallasFp Vesta.VestaCurve :=
+  letI : Module VestaFp Pallas.PallasCurve := FieldModel.moduleOfOrderDvd hOrdP
+  letI : Module PallasFp Vesta.VestaCurve := FieldModel.moduleOfOrderDvd hOrdS
+  fun gS Y => do
+    let x ← $ᵗ (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp)
+    let basisP : Option (Fin pp0.shapePrimary.ipaKeySize) ⊕ Unit → Pallas.PallasCurve := fun
+      | .inl i => x i • uPallasW
+      | .inr () => uPallasW
+    dlogAdversaryOfFixedUROMExperiment projNovaROAns
+      (fun basisS =>
+        let pp := publicParamsWithSampledBases pp0 basisP basisS
+        compressedSNARKROMGame pp (mkProver pp))
+      rewinder
+      (fun | .vestaDLR c => some c | _ => none)
+      gS Y
+
+/-- **Sampled-Basis `CompressedSNARK` DLR → `DiffieHellman.dlogExperiment` Bound (`D29`, `Q5`)**:
+when the commitment keys `(ckPrimary, ckSecondary)` are sampled uniformly on Pallas and Vesta with
+the concrete IPA generators `(uPallas, uVesta)` kept fixed (`deriveU? = some ...`, non-zero), the
+combined probability that a compression-boundary rewinder outputs a non-trivial Pallas or Vesta
+discrete-log relation in `boundaryExperiment` is bounded directly by the `DiffieHellman.dlogExperiment`
+advantages of `sampledBasisPallasDLogAdversary` and `sampledBasisVestaDLogAdversary`, plus
+`1 / Pasta.q + 1 / Pasta.p`. -/
+theorem compressedSNARK_sampledBasis_dlr_le_dlog {arity : Nat} {UserH : Type}
+    (pp0 : PublicParams arity UserH)
+    (hOrdP : ∀ P : Pallas.PallasCurve, Pasta.q • P = 0)
+    (hOrdS : ∀ P : Vesta.VestaCurve, Pasta.p • P = 0)
+    {uPallas : BellaNova.Pallas.Affine} (hUPOn : uPallas.isOnCurve = true)
+    (hUPNe : uPallas.toWeierstrass hUPOn ≠ 0)
+    {uVesta : BellaNova.Vesta.Affine} (hUVOn : uVesta.isOnCurve = true)
+    (hUVNe : uVesta.toWeierstrass hUVOn ≠ 0)
+    (mkProver : PublicParams arity UserH →
+      OracleComp (unifSpec + NovaROSpec)
+        (Nat × Vector VestaFp arity × CompressedSNARK arity))
+    (rewinder : GroupBlindROMRewinder NovaROAns
+      (Nat × Vector VestaFp arity × ErasedCompressedSNARK arity)
+      (CompressionBoundaryOutcome pp0.shapePrimary.ipaKeySize pp0.shapeSecondary.ipaKeySize)) :
+    letI : Module VestaFp Pallas.PallasCurve := FieldModel.moduleOfOrderDvd hOrdP
+    letI : Module PallasFp Vesta.VestaCurve := FieldModel.moduleOfOrderDvd hOrdS
+    let uPallasW := uPallas.toWeierstrass hUPOn
+    let uVestaW := uVesta.toWeierstrass hUVOn
+    Pr{let hit ← do
+         let x ← $ᵗ (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp)
+         let y ← $ᵗ (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp)
+         let basisP : Option (Fin pp0.shapePrimary.ipaKeySize) ⊕ Unit → Pallas.PallasCurve := fun
+           | .inl i => x i • uPallasW
+           | .inr () => uPallasW
+         let basisS : Option (Fin pp0.shapeSecondary.ipaKeySize) ⊕ Unit → Vesta.VestaCurve := fun
+           | .inl j => y j • uVestaW
+           | .inr () => uVestaW
+         let pp := publicParamsWithSampledBases pp0 basisP basisS
+         let (_, out?) ← boundaryExperiment pp (mkProver pp) rewinder
+         pure (match out? with
+           | some (.pallasDLR c) =>
+               decide (c ≠ 0 ∧ DiscreteLogRelation.representationEval basisP c = 0)
+           | some (.vestaDLR c) =>
+               decide (c ≠ 0 ∧ DiscreteLogRelation.representationEval basisS c = 0)
+           | _ => false)}[hit = true] ≤
+      Pr{let b ← DiffieHellman.dlogExperiment uPallasW
+          (sampledBasisPallasDLogAdversary pp0 hOrdP hOrdS uVestaW mkProver rewinder)}[
+          b = true] +
+        1 / (Pasta.q : ℝ≥0∞) +
+      Pr{let b ← DiffieHellman.dlogExperiment uVestaW
+          (sampledBasisVestaDLogAdversary pp0 hOrdP hOrdS uPallasW mkProver rewinder)}[
+          b = true] +
+        1 / (Pasta.p : ℝ≥0∞) := by
+  sorry
+
 /-! ### 4.3 Layer B — End-to-End Cycle-Boundary Hiding Simulator $\mathcal{S}_{\text{IVC}}(\text{pp}, N, z_0, z_N)$ (`D19` Layer B) -/
 
 /-- Public IVC header fields carried into `CompressedSNARK` (excluding all step witnesses). -/
@@ -734,16 +908,16 @@ def simIVCHeader {arity : Nat} {UserH : Type}
     if stepIdx == extraSteps + 1 then zN else z0
 
 /-- **Computable End-to-End Cycle-Boundary Hiding Simulator $\mathcal{S}_{\text{IVC}}$ (`simCompressedIVC`,
-`D19` Layer B)**:
-takes **only** `(pp, extraSteps, z0, zN)` (and optional pre-challenge `preCache`, `numSteps = extraSteps + 1`),
-simulating both the `N`-step IVC boundary header (`simIVCHeader`) and the programmable-ROM Spartan/IPA
-compression proof (`simCompressedLayerA`) without any step witnesses `advs` or intermediate states
-$z_1, \dots, z_{N-1}$! -/
+`D19` Layer B, `D28`)**:
+takes **only** `(pp, extraSteps, z0, zN)` (and optional pre-challenge `preCache : NovaROSpec.QueryCache`,
+`numSteps = extraSteps + 1`), simulating both the `N`-step IVC boundary header (`simIVCHeader`) and
+the programmable-ROM Spartan/IPA compression proof (`simCompressedLayerA`) without any step witnesses
+`advs` or intermediate states $z_1, \dots, z_{N-1}$! -/
 def simCompressedIVC {arity : Nat} {UserH : Type}
     (pp : PublicParams arity UserH) (extraSteps : Nat)
     (z0 zN : Vector VestaFp arity)
-    (preCache : Sha256ROSpec.QueryCache := ∅) :
-    ProbComp (CompressedSNARK arity × Sha256ROSpec.QueryCache) := do
+    (preCache : NovaROSpec.QueryCache := ∅) :
+    ProbComp (CompressedSNARK arity × NovaROSpec.QueryCache) := do
   let hdr ← simIVCHeader pp extraSteps z0 zN
   simCompressedLayerA pp (extraSteps + 1) z0 hdr.zi
     hdr.rU1 hdr.rU2 hdr.l_u2 hdr.ri1 hdr.ri2 preCache
@@ -867,23 +1041,23 @@ equals Hybrid `t.val + 1` (because the intermediate salt `blinds[t.val].rNext1` 
 before `PublicIVCHeader.ri1` and never appears outside `ivcHashPrimary` at cycle `t.val + 1`!).
 
 The reduction runs `adv₁`, the witness checker `isValidWitness`, the simulator stages and `adv₂`
-once each, with a lazily sampled SHA-256 random oracle; it is efficient whenever those are. An
+once each, with a lazily sampled `NovaROSpec` random oracle; it is efficient whenever those are. An
 aborted run (`isValidWitness` rejects) outputs `false`. -/
 def layerBHashReduction {arity : Nat} {UserH State : Type}
     (pp : PublicParams arity UserH) (extraSteps : Nat)
     (isValidWitness : (Nat → Vector VestaFp arity) → (Nat → UserH) → Bool)
-    (adv₁ : OracleComp (unifSpec + Sha256ROSpec)
+    (adv₁ : OracleComp (unifSpec + NovaROSpec)
       ((Nat → Vector VestaFp arity) × (Nat → UserH) × State))
-    (adv₂ : CompressedSNARK arity → State → OracleComp (unifSpec + Sha256ROSpec) Bool)
+    (adv₂ : CompressedSNARK arity → State → OracleComp (unifSpec + NovaROSpec) Bool)
     (t : Fin extraSteps) :
     SaltedPrimaryHashAdversary arity
-      (Option ((Nat → Vector VestaFp arity) × State × Sha256ROSpec.QueryCache ×
+      (Option ((Nat → Vector VestaFp arity) × State × NovaROSpec.QueryCache ×
         Vector BlindingSchedule (extraSteps + 1) ×
         Pallas.RelaxedR1CSInstance × Vesta.RelaxedR1CSInstance × VestaFp)) where
   choose := do
     let roImpl :=
-      (QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
-        Sha256ROSpec.randomOracle
+      (QueryImpl.ofLift unifSpec (StateT NovaROSpec.QueryCache ProbComp)) +
+        NovaROSpec.randomOracle
     let ((traj, advs, st), cache₁) ← (simulateQ roImpl adv₁).run ∅
     if !isValidWitness traj advs then
       let zDummy := Vector.replicate arity VestaFp.zero
@@ -913,8 +1087,8 @@ def layerBHashReduction {arity : Nat} {UserH State : Type}
     | none => pure false
     | some (traj, st, cache₁, blinds, rU1_in, rU2_cur, secFwd) =>
         let roImpl :=
-          (QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
-            Sha256ROSpec.randomOracle
+          (QueryImpl.ofLift unifSpec (StateT NovaROSpec.QueryCache ProbComp)) +
+            NovaROSpec.randomOracle
         let bt := blinds[t.val]'(Nat.lt_succ_of_lt t.isLt)
         let midAcc := finishSimIVCStep pp rU1_in rU2_cur secFwd t.val bt (traj 0) h1Out
         let remCount := extraSteps - t.val
@@ -934,13 +1108,14 @@ def layerBHashReduction {arity : Nat} {UserH State : Type}
         (simulateQ roImpl (adv₂ prf st)).run' progCache
 
 /-- **Layer B — End-to-End 2-Stage Adaptive Cycle-Boundary Zero-Knowledge of `CompressedSNARK`
-(`D19` Layer B, `G2`, `G3`, `Finding 9`, `Finding 10`, `Finding 11`)**:
-for any `[StepCircuit VestaFp C arity UserH]` / `LawfulStepCircuit step stepSpec`, `ValidNovaZKGenerators pp`,
+(`D19` Layer B, `D28`, `G2`, `G3`, `Finding 9`, `Finding 10`, `Finding 11`)**:
+stated in the unified `NovaROSpec` model (`romProveCompressedSNARKFull`): for any
+`[StepCircuit VestaFp C arity UserH]` / `LawfulStepCircuit step stepSpec`, `ValidNovaZKGenerators pp`,
 **arbitrary** `extraSteps : Nat` (`N = extraSteps + 1`, `(extraSteps + 1) * 2^128 < min p q`), and
-**any** 2-stage adaptive `Sha256ROSpec` distinguisher `(adv₁, adv₂)` with a **bit** output (`Q₁`
+**any** 2-stage adaptive `NovaROSpec` distinguisher `(adv₁, adv₂)` with a **bit** output (`Q₁`
 pre-challenge and `Q₂` post-challenge RO queries):
 the distinguishing advantage (total-variation distance of the output bit) between the real
-`CompressedSNARK` execution on `(traj, advs)` and the
+`CompressedSNARK` execution (`romProveCompressedSNARKFull`) on `(traj, advs)` and the
 computable witness-and-intermediate-state-free simulator
 `simCompressedIVC pp extraSteps (traj 0) (traj (extraSteps + 1)) cache₁` (which receives **ONLY**
 `(pp, N, z_0, z_N)` and `cache₁` — **zero** step advices `advs` and **zero** intermediate states
@@ -973,9 +1148,9 @@ theorem compressedSNARK_endToEnd_rom_zk {C : Type u} {arity : Nat} {UserH State 
     (hNoWrap : (extraSteps + 1) * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
     (harity : arity < 2 ^ 32)
     (Q₁ Q₂ : Nat)
-    (adv₁ : OracleComp (unifSpec + Sha256ROSpec)
+    (adv₁ : OracleComp (unifSpec + NovaROSpec)
       ((Nat → Vector VestaFp arity) × (Nat → UserH) × State))
-    (adv₂ : CompressedSNARK arity → State → OracleComp (unifSpec + Sha256ROSpec) Bool)
+    (adv₂ : CompressedSNARK arity → State → OracleComp (unifSpec + NovaROSpec) Bool)
     (hQ₁ : IsROQueryBound adv₁ Q₁)
     (hQ₂ : ∀ prf st, IsROQueryBound (adv₂ prf st) Q₂)
     (isValidWitness : (Nat → Vector VestaFp arity) → (Nat → UserH) → Bool)
@@ -983,8 +1158,8 @@ theorem compressedSNARK_endToEnd_rom_zk {C : Type u} {arity : Nat} {UserH State 
       (∀ j ≤ extraSteps, stepSpec.pre (traj j)) ∧
       (∀ j ≤ extraSteps, ExactHonestStep step (advs j) (traj j) (traj (j + 1)))) :
     let roImpl :=
-      (QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
-        Sha256ROSpec.randomOracle
+      (QueryImpl.ofLift unifSpec (StateT NovaROSpec.QueryCache ProbComp)) +
+        NovaROSpec.randomOracle
     let realGame : ProbComp Bool := do
       let ((traj, advs, st), cache₁) ← (simulateQ roImpl adv₁).run ∅
       if !isValidWitness traj advs then pure false
@@ -996,7 +1171,7 @@ theorem compressedSNARK_endToEnd_rom_zk {C : Type u} {arity : Nat} {UserH State 
         | .error _ => pure false
         | .ok recSnark =>
             (simulateQ roImpl do
-              let prfRes ← liftM (romProveCompressedSNARK pp recSnark rand)
+              let prfRes ← liftM (romProveCompressedSNARKFull pp recSnark rand)
               match prfRes with
               | .ok prf => adv₂ prf st
               | .error _ => pure false).run' cache₁

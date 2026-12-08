@@ -304,6 +304,67 @@ theorem romExtraction_dlrHit_le_dlogExperiment
   refine key _ _ _ fun r => ?_
   cases r.1.2 >>= toCoeffs? <;> simp
 
+/-- Explicit 1-shot `DiffieHellman.DLogAdversary` for a `GroupBlindROMRewinder` operating on a
+basis `Option (Fin k) ⊕ Unit → G` where the `.inr ()` slot is fixed to the DLog base generator
+`g` (matching the fixed IPA generator `Pallas.IPA.deriveU?` / `Vesta.IPA.deriveU?`) and the
+`k + 1` commitment-key slots `.inl i` are rerandomized as `a i • Y + b i • g` (`D29`). -/
+def dlogAdversaryOfFixedUROMExperiment {ι Ans Full Proj Out F G : Type} {k : Nat}
+    [DecidableEq ι] [SampleableType Ans]
+    [Field F] [Fintype F] [DecidableEq F] [SampleableType F]
+    [AddCommGroup G] [Module F G]
+    {roSpec : OracleSpec ι}
+    (projAns : (i : ι) → Ans → roSpec.Range i)
+    (mkProgFull : (Option (Fin k) ⊕ Unit → G) →
+      OracleComp (unifSpec + roSpec) (Option (Full × Proj × List ι)))
+    (rewinder : GroupBlindROMRewinder Ans Proj Out)
+    (toCoeffs? : Out → Option (Option (Fin k) ⊕ Unit → F)) :
+    DiffieHellman.DLogAdversary F G :=
+  fun g Y => do
+    let a ← $ᵗ (Option (Fin k) → F)
+    let b ← $ᵗ (Option (Fin k) → F)
+    let basis : Option (Fin k) ⊕ Unit → G := fun
+      | .inl i => a i • Y + b i • g
+      | .inr () => g
+    let ((_, out?), _) ← runROMExtractionExperiment projAns (mkProgFull basis) rewinder
+    match out? >>= toCoeffs? with
+    | none => pure 0
+    | some c =>
+        let num : F := -(∑ i : Option (Fin k), c (.inl i) * b i) - c (.inr ())
+        let den : F := ∑ i : Option (Fin k), c (.inl i) * a i
+        pure (num / den)
+
+/-- **Fixed-`u`, Sampled-Key Relation Hits of a ROM Extraction Experiment Reduce to `dlogExperiment`
+(`D29`, `Q5`)**: when the commitment key `(gens, h)` is sampled uniformly as `x i • g` while the
+IPA generator slot `.inr ()` stays fixed at the non-zero group generator `g` (e.g. `deriveU?`),
+every non-trivial relation `c ≠ 0` must have some `c (.inl i) ≠ 0` (since `c (.inr ()) • g = 0`
+implies `c (.inr ()) = 0`), so the 1-shot solver `dlogAdversaryOfFixedUROMExperiment` solves
+`DiffieHellman.dlogExperiment g` with loss at most `1 / |F|` (zero `1 / (k + 1)` loss). -/
+theorem romExtraction_dlrHit_fixedU_le_dlogExperiment
+    {ι Ans Full Proj Out F G : Type} {k : Nat} [DecidableEq ι] [SampleableType Ans]
+    [Field F] [Fintype F] [DecidableEq F] [SampleableType F]
+    [AddCommGroup G] [Module F G] [DecidableEq G]
+    {roSpec : OracleSpec ι}
+    (projAns : (i : ι) → Ans → roSpec.Range i)
+    (mkProgFull : (Option (Fin k) ⊕ Unit → G) →
+      OracleComp (unifSpec + roSpec) (Option (Full × Proj × List ι)))
+    (rewinder : GroupBlindROMRewinder Ans Proj Out)
+    (toCoeffs? : Out → Option (Option (Fin k) ⊕ Unit → F))
+    (g : G) (hg : g ≠ 0) :
+    Pr{let hit ← do
+         let x ← $ᵗ (Option (Fin k) → F)
+         let basis : Option (Fin k) ⊕ Unit → G := fun
+           | .inl i => x i • g
+           | .inr () => g
+         let ((_, out?), _) ←
+           runROMExtractionExperiment projAns (mkProgFull basis) rewinder
+         pure (match out? >>= toCoeffs? with
+           | some coeffs => decide (coeffs ≠ 0 ∧ ∑ j, coeffs j • basis j = 0)
+           | none => false)}[hit = true] ≤
+      Pr{let b ← DiffieHellman.dlogExperiment g
+          (dlogAdversaryOfFixedUROMExperiment projAns mkProgFull rewinder toCoeffs?)}[b = true] +
+        1 / (Fintype.card F : ℝ≥0∞) := by
+  sorry
+
 /-- Group-erase curve points from a `RelaxedR1CSSNARK` while retaining all Sumcheck and Schnorr scalars. -/
 def eraseSpartanSNARK {Affine Scalar : Type} (p : RelaxedR1CSSNARK Affine Scalar) :
     RelaxedR1CSSNARK Unit Scalar where
@@ -335,10 +396,6 @@ theorem pallas_nifs_rom_knowledge_soundness
     ∃ rewinder : GroupBlindROMRewinder PallasFp (VestaFp × RelaxedR1CSWitness VestaFp)
         ((RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp) ⊕
           (Option (Fin (max wLen eLen)) → VestaFp)),
-      (∀ {Full : Type} (progFull : OracleComp (unifSpec + PallasNIFSROSpec)
-          (Option (Full × (VestaFp × RelaxedR1CSWitness VestaFp) × List PallasNIFSROSpec.Domain))),
-        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
-          6 * (Q + 1 : ℝ≥0∞)) ∧
       ∀ {ck : BellaNova.Pallas.GeneratorParams} (hPed : Pallas.PedersenHomomorphic ck)
         (hlen : max wLen eLen ≤ ck.gens.size)
         (ppSecondary : PallasFp)
@@ -363,6 +420,8 @@ theorem pallas_nifs_rom_knowledge_soundness
           let uFold := U1.fold u2 commT r
           return if (Classical.propDecidable (pallasSatRelaxedAt wLen eLen shape ck uFold wOut)).decide
             then some ((U1, u2), (r, wOut), [q]) else none
+        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
+          6 * (Q + 1 : ℝ≥0∞) ∧
         Pr{let x ← (simulateQ
             ((QueryImpl.ofLift unifSpec (StateT PallasNIFSROSpec.QueryCache ProbComp)) +
               PallasNIFSROSpec.randomOracle) progFull).run' ∅}[x.isSome] ≤
@@ -389,10 +448,6 @@ theorem vesta_nifs_rom_knowledge_soundness
     ∃ rewinder : GroupBlindROMRewinder VestaFp (PallasFp × RelaxedR1CSWitness PallasFp)
         ((RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp) ⊕
           (Option (Fin (max wLen eLen)) → PallasFp)),
-      (∀ {Full : Type} (progFull : OracleComp (unifSpec + VestaNIFSROSpec)
-          (Option (Full × (PallasFp × RelaxedR1CSWitness PallasFp) × List VestaNIFSROSpec.Domain))),
-        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
-          6 * (Q + 1 : ℝ≥0∞)) ∧
       ∀ {ck : BellaNova.Vesta.GeneratorParams} (hPed : Vesta.PedersenHomomorphic ck)
         (hlen : max wLen eLen ≤ ck.gens.size)
         (ppPrimary : VestaFp)
@@ -417,6 +472,8 @@ theorem vesta_nifs_rom_knowledge_soundness
           let uFold := U1.fold u2 commT r
           return if (Classical.propDecidable (vestaSatRelaxedAt wLen eLen shape ck uFold wOut)).decide
             then some ((U1, u2), (r, wOut), [q]) else none
+        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
+          6 * (Q + 1 : ℝ≥0∞) ∧
         Pr{let x ← (simulateQ
             ((QueryImpl.ofLift unifSpec (StateT VestaNIFSROSpec.QueryCache ProbComp)) +
               VestaNIFSROSpec.randomOracle) progFull).run' ∅}[x.isSome] ≤
@@ -445,10 +502,6 @@ theorem pallas_relaxedNIFS_rom_knowledge_soundness
     ∃ rewinder : GroupBlindROMRewinder Digest32 (VestaFp × RelaxedR1CSWitness VestaFp)
         ((RelaxedR1CSWitness VestaFp × RelaxedR1CSWitness VestaFp) ⊕
           (Option (Fin (max wLen eLen)) → VestaFp)),
-      (∀ {Full : Type} (progFull : OracleComp (unifSpec + Sha256ROSpec)
-          (Option (Full × (VestaFp × RelaxedR1CSWitness VestaFp) × List ByteArray))),
-        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
-          6 * (Q + 1 : ℝ≥0∞)) ∧
       ∀ {ck : BellaNova.Pallas.GeneratorParams} (hPed : Pallas.PedersenHomomorphic ck)
         (hlen : max wLen eLen ≤ ck.gens.size)
         (prover : OracleComp (unifSpec + Sha256ROSpec)
@@ -477,6 +530,8 @@ theorem pallas_relaxedNIFS_rom_knowledge_soundness
           let .ok (uStar, _) := ver | return none
           return if (Classical.propDecidable (pallasSatRelaxedAt wLen eLen shape ck uStar wStar)).decide
             then some ((U1, prf.U2), (rho, wStar), forkQs) else none
+        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
+          6 * (Q + 1 : ℝ≥0∞) ∧
         Pr{let x ← (simulateQ
             ((QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
               Sha256ROSpec.randomOracle) progFull).run' ∅}[x.isSome] ≤
@@ -501,10 +556,6 @@ theorem vesta_relaxedNIFS_rom_knowledge_soundness
     ∃ rewinder : GroupBlindROMRewinder Digest32 (PallasFp × RelaxedR1CSWitness PallasFp)
         ((RelaxedR1CSWitness PallasFp × RelaxedR1CSWitness PallasFp) ⊕
           (Option (Fin (max wLen eLen)) → PallasFp)),
-      (∀ {Full : Type} (progFull : OracleComp (unifSpec + Sha256ROSpec)
-          (Option (Full × (PallasFp × RelaxedR1CSWitness PallasFp) × List ByteArray))),
-        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
-          6 * (Q + 1 : ℝ≥0∞)) ∧
       ∀ {ck : BellaNova.Vesta.GeneratorParams} (hPed : Vesta.PedersenHomomorphic ck)
         (hlen : max wLen eLen ≤ ck.gens.size)
         (prover : OracleComp (unifSpec + Sha256ROSpec)
@@ -533,6 +584,8 @@ theorem vesta_relaxedNIFS_rom_knowledge_soundness
           let .ok (uStar, _) := ver | return none
           return if (Classical.propDecidable (vestaSatRelaxedAt wLen eLen shape ck uStar wStar)).decide
             then some ((U1, prf.U2), (rho, wStar), forkQs) else none
+        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
+          6 * (Q + 1 : ℝ≥0∞) ∧
         Pr{let x ← (simulateQ
             ((QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
               Sha256ROSpec.randomOracle) progFull).run' ∅}[x.isSome] ≤
@@ -560,10 +613,6 @@ theorem pallas_ipa_rom_knowledge_soundness
     (k : Nat) (hkPos : 1 ≤ k) (hk62 : k ≤ 62) (Q : Nat) :
     ∃ rewinder : GroupBlindROMRewinder Digest32 (Array VestaFp × VestaFp × IPAProof Unit VestaFp)
         ((Array VestaFp × VestaFp) ⊕ (Option (Fin (2 ^ k)) ⊕ Unit → VestaFp)),
-      (∀ {Full : Type} (progFull : OracleComp (unifSpec + Sha256ROSpec)
-          (Option (Full × (Array VestaFp × VestaFp × IPAProof Unit VestaFp) × List ByteArray))),
-        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
-          5 * (Q + 1 : ℝ≥0∞) * (5 : ℝ≥0∞) ^ k) ∧
       ∀ {ck : BellaNova.Pallas.GeneratorParams} (hPed : Pallas.PedersenHomomorphic ck)
         {uIpa : BellaNova.Pallas.Affine} (hU : Pallas.IPA.deriveU? = some uIpa)
         (hlen : 2 ^ k ≤ ck.gens.size) (hUS : 2 ^ k * 64 < USize.size)
@@ -583,6 +632,8 @@ theorem pallas_ipa_rom_knowledge_soundness
           return if ver.isOk
             then some ((comm, rPoint, vEval), (rPoint, vEval, eraseIPAProof prf), forkQs)
             else none
+        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
+          5 * (Q + 1 : ℝ≥0∞) * (5 : ℝ≥0∞) ^ k ∧
         Pr{let x ← (simulateQ
             ((QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
               Sha256ROSpec.randomOracle) progFull).run' ∅}[x.isSome] ≤
@@ -607,10 +658,6 @@ theorem vesta_ipa_rom_knowledge_soundness
     (k : Nat) (hkPos : 1 ≤ k) (hk62 : k ≤ 62) (Q : Nat) :
     ∃ rewinder : GroupBlindROMRewinder Digest32 (Array PallasFp × PallasFp × IPAProof Unit PallasFp)
         ((Array PallasFp × PallasFp) ⊕ (Option (Fin (2 ^ k)) ⊕ Unit → PallasFp)),
-      (∀ {Full : Type} (progFull : OracleComp (unifSpec + Sha256ROSpec)
-          (Option (Full × (Array PallasFp × PallasFp × IPAProof Unit PallasFp) × List ByteArray))),
-        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
-          5 * (Q + 1 : ℝ≥0∞) * (5 : ℝ≥0∞) ^ k) ∧
       ∀ {ck : BellaNova.Vesta.GeneratorParams} (hPed : Vesta.PedersenHomomorphic ck)
         {uIpa : BellaNova.Vesta.Affine} (hU : Vesta.IPA.deriveU? = some uIpa)
         (hlen : 2 ^ k ≤ ck.gens.size) (hUS : 2 ^ k * 64 < USize.size)
@@ -630,6 +677,8 @@ theorem vesta_ipa_rom_knowledge_soundness
           return if ver.isOk
             then some ((comm, rPoint, vEval), (rPoint, vEval, eraseIPAProof prf), forkQs)
             else none
+        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
+          5 * (Q + 1 : ℝ≥0∞) * (5 : ℝ≥0∞) ^ k ∧
         Pr{let x ← (simulateQ
             ((QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
               Sha256ROSpec.randomOracle) progFull).run' ∅}[x.isSome] ≤
@@ -657,17 +706,13 @@ any valid commitment key `ck` (`Pallas`) and any `Q`-RO-query adaptive ROM prove
 `Pr[prover produces an accepting proof] - spartanROMError Pasta.q shape Q` in extracting either a
 satisfying padded witness `Pallas.isSatRelaxedPadded shape ck U W` for that reference run's `U` or
 a non-trivial `DiscreteLogRelation` on `pallasIPABasis ck uIpa shape.ipaKeySize` (for a uniformly sampled basis the probability of this branch is bounded by a
-`DiffieHellman.dlogExperiment` via `romExtraction_dlrHit_le_dlogExperiment`; for a fixed `ck` it is a
+`DiffieHellman.dlogExperiment` via `romExtraction_dlrHit_fixedU_le_dlogExperiment`; for a fixed `ck` it is a
 separate term of the bound). -/
 theorem pallas_spartan_rom_knowledge_soundness
     (shape : R1CSShape VestaFp) (hwf : shape.isWellFormed = true) (Q : Nat) :
     ∃ rewinder : GroupBlindROMRewinder Digest32
         (VestaFp × Array VestaFp × RelaxedR1CSSNARK Unit VestaFp)
         (RelaxedR1CSWitness VestaFp ⊕ (Option (Fin shape.ipaKeySize) ⊕ Unit → VestaFp)),
-      (∀ {Full : Type} (progFull : OracleComp (unifSpec + Sha256ROSpec)
-          (Option (Full × (VestaFp × Array VestaFp × RelaxedR1CSSNARK Unit VestaFp) × List ByteArray))),
-        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
-          18 * (Q + 1 : ℝ≥0∞) * (5 : ℝ≥0∞) ^ shape.numRoundsK) ∧
       ∀ {ck : BellaNova.Pallas.GeneratorParams} (hPed : Pallas.PedersenHomomorphic ck)
         {uIpa : BellaNova.Pallas.Affine} (hU : Pallas.IPA.deriveU? = some uIpa)
         (hck : shape.ipaKeySize ≤ ck.gens.size) (hUS : shape.ipaKeySize * 64 < USize.size)
@@ -684,6 +729,8 @@ theorem pallas_spartan_rom_knowledge_soundness
             vestaROTranscriptOps "Pallas" Pallas.IPA.deriveU? (·.h) BellaNova.Pallas.commitChecked
             shape ck tr0 U prf)
           pure (if ver.isOk then some (U, (U.u, U.x, eraseSpartanSNARK prf), forkQs) else none)
+        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
+          18 * (Q + 1 : ℝ≥0∞) * (5 : ℝ≥0∞) ^ shape.numRoundsK ∧
         Pr{let x ← (simulateQ
             ((QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
               Sha256ROSpec.randomOracle) progFull).run' ∅}[x.isSome] ≤
@@ -706,10 +753,6 @@ theorem vesta_spartan_rom_knowledge_soundness
     ∃ rewinder : GroupBlindROMRewinder Digest32
         (PallasFp × Array PallasFp × RelaxedR1CSSNARK Unit PallasFp)
         (RelaxedR1CSWitness PallasFp ⊕ (Option (Fin shape.ipaKeySize) ⊕ Unit → PallasFp)),
-      (∀ {Full : Type} (progFull : OracleComp (unifSpec + Sha256ROSpec)
-          (Option (Full × (PallasFp × Array PallasFp × RelaxedR1CSSNARK Unit PallasFp) × List ByteArray))),
-        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
-          18 * (Q + 1 : ℝ≥0∞) * (5 : ℝ≥0∞) ^ shape.numRoundsK) ∧
       ∀ {ck : BellaNova.Vesta.GeneratorParams} (hPed : Vesta.PedersenHomomorphic ck)
         {uIpa : BellaNova.Vesta.Affine} (hU : Vesta.IPA.deriveU? = some uIpa)
         (hck : shape.ipaKeySize ≤ ck.gens.size) (hUS : shape.ipaKeySize * 64 < USize.size)
@@ -726,6 +769,8 @@ theorem vesta_spartan_rom_knowledge_soundness
             pallasROTranscriptOps "Vesta" Vesta.IPA.deriveU? (·.h) BellaNova.Vesta.commitChecked
             shape ck tr0 U prf)
           pure (if ver.isOk then some (U, (U.u, U.x, eraseSpartanSNARK prf), forkQs) else none)
+        Rewinding.expectedCalls (runROMExtractionExperiment (fun _ a => a) progFull rewinder) ≤
+          18 * (Q + 1 : ℝ≥0∞) * (5 : ℝ≥0∞) ^ shape.numRoundsK ∧
         Pr{let x ← (simulateQ
             ((QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
               Sha256ROSpec.randomOracle) progFull).run' ∅}[x.isSome] ≤

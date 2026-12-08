@@ -775,14 +775,9 @@ def romInitCompressedTranscript {arity : Nat} (ppDigest : PPDigest) (numSteps : 
     |>.absorbVesta "ri1" ri1
     |>.absorbPallas "ri2" ri2
 
-/-- Oracle-backed `CompressedSNARK.verify` over `Sha256ROSpec` (using native Poseidon for `nifsU2`,
-or lifted to `NovaROSpec` via `romVerifyCompressedSNARKFull` when `Vesta.NIFS` is also in ROM).
-
-This is the ideal verifier of the completeness and zero-knowledge statements. The knowledge-soundness
-statements use `romVerifyCompressedSNARKFull`, a different idealisation (the final fold's challenge
-is a random oracle there and a concrete Poseidon hash here). The two verifiers accept different
-sets of proofs under their respective oracles, and no statement in this module transfers a property
-from one to the other (`Q4`). -/
+/-- Oracle-backed `CompressedSNARK.verify` over `Sha256ROSpec` (keeping native Poseidon for `nifsU2`).
+The unified idealized protocol used across completeness, zero-knowledge, and knowledge soundness is
+`romProveCompressedSNARKFull` / `romVerifyCompressedSNARKFull` over `NovaROSpec` (`D28`). -/
 def romVerifyCompressedSNARK {arity : Nat} {UserH : Type}
     (pp : PublicParams arity UserH) (proof : CompressedSNARK arity)
     (numSteps : Nat) (z0 : Vector VestaFp arity) :
@@ -1118,6 +1113,70 @@ def romProveCompressedSNARK {arity : Nat} {UserH : Type}
     zkFoldPrimary := zkFoldPrimary, zkFoldSecondary := zkFoldSecondary,
     snarkPrimary := snarkPrimary, snarkSecondary := snarkSecondary,
     zi := recSnark.zi, ri1 := recSnark.ri1, ri2 := recSnark.ri2 }
+
+/-- Full-ROM `CompressedSNARK.prove` over `NovaROSpec` (`D28`): queries `VestaNIFSROSpec` for the
+off-circuit Secondary fold `nifsU2` and `Sha256ROSpec` for both compression branches, matching
+`romVerifyCompressedSNARKFull` and agreeing bit-for-bit with `CompressedSNARK.prove` under
+`concreteNovaROImpl`. -/
+def romProveCompressedSNARKFull {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (recSnark : RecursiveSNARK arity)
+    (rand : CompressRandomness) :
+    OracleComp NovaROSpec (Except String (CompressedSNARK arity)) := do
+  if !pp.isValidForCompression then return .error "romProveCompressedSNARKFull: invalid pp"
+  let .ok () := CompressedSNARK.validateIVCHeader pp.digest recSnark.i recSnark.z0 recSnark.zi
+    recSnark.rU1 recSnark.rU2 recSnark.l_u2 recSnark.ri1 recSnark.ri2
+    | return .error "romProveCompressedSNARKFull: invalid IVC header"
+  if !pp.shapeSecondary.isWellFormed || pp.shapeSecondary.minGenerators > pp.ckSecondary.gens.size ||
+      recSnark.rW2.W.size != pp.shapeSecondary.numAux ||
+      recSnark.rW2.E.size != pp.shapeSecondary.numCons ||
+      recSnark.l_w2.W.size != pp.shapeSecondary.numAux ||
+      recSnark.rU2.x.size != pp.shapeSecondary.numPub ||
+      recSnark.l_u2.x.size != pp.shapeSecondary.numPub ||
+      recSnark.rU2.x.size != 2 || recSnark.l_u2.x.size != 2 then
+    return .error "romProveCompressedSNARKFull: Vesta.NIFS preconditions failed"
+  let .ok (T, commT) := Vesta.commitTChecked pp.shapeSecondary pp.ckSecondary
+    recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rand.rTnifsU2
+    | return .error "romProveCompressedSNARKFull: Vesta.NIFS commitT failed"
+  let inp2 := Vesta.toCycleNIFSInput pp.digest.primary recSnark.rU2 recSnark.l_u2 commT
+  let rFull2 ← liftM (VestaNIFSROSpec.query inp2 :
+    OracleComp (PallasNIFSROSpec + VestaNIFSROSpec) VestaFp)
+  let r2 := PallasFp.ofNat (rFull2.toNat % 2 ^ nifsChallBits)
+  let .ok rU2' := recSnark.rU2.foldChecked recSnark.l_u2 commT r2
+    | return .error "romProveCompressedSNARKFull: Vesta.NIFS foldChecked failed"
+  let .ok rW2' := recSnark.rW2.foldChecked recSnark.l_w2 T rand.rTnifsU2 r2
+    | return .error "romProveCompressedSNARKFull: Vesta.NIFS witness foldChecked failed"
+  let nifsU2 : Vesta.NIFSProof := ⟨commT⟩
+  let trBase := romInitCompressedTranscript pp.digest recSnark.i recSnark.z0 recSnark.zi
+    recSnark.rU1 recSnark.rU2 recSnark.l_u2 nifsU2 recSnark.ri1 recSnark.ri2
+  let trPrim := trBase.absorbU64 "curve_branch" 0
+  let trSec := trBase.absorbU64 "curve_branch" 1
+  let proveBranches : OracleComp Sha256ROSpec (Except String (CompressedSNARK arity)) := do
+    let .ok (uRand1, wRand1) := Pallas.sampleRandomSatisfyingRelaxed pp.shapePrimary pp.ckPrimary rand.randPrim
+      | return .error "romProveCompressedSNARKFull: Pallas sampleRandom failed"
+    let rn1 ← romProveRelaxedNIFS Pallas.relaxedNIFSOps vestaROTranscriptOps
+      pp.shapePrimary pp.ckPrimary trPrim recSnark.rU1 recSnark.rW1 uRand1 wRand1 rand.randPrim.rT
+    let .ok (zkFoldPrimary, u1Star, w1Star, trP1) := rn1
+      | return .error "romProveCompressedSNARKFull: Pallas RelaxedNIFS failed"
+    let sp1 ← romProveSpartan Pallas.RelaxedR1CSSNARK.ops vestaROTranscriptOps "Pallas"
+      Pallas.IPA.deriveU? (·.gens) (·.h) pp.shapePrimary pp.ckPrimary trP1 u1Star w1Star rand.ipaPrim
+    let .ok (snarkPrimary, _) := sp1
+      | return .error "romProveCompressedSNARKFull: Pallas Spartan failed"
+    let .ok (uRand2, wRand2) := Vesta.sampleRandomSatisfyingRelaxed pp.shapeSecondary pp.ckSecondary rand.randSec
+      | return .error "romProveCompressedSNARKFull: Vesta sampleRandom failed"
+    let rn2 ← romProveRelaxedNIFS Vesta.relaxedNIFSOps pallasROTranscriptOps
+      pp.shapeSecondary pp.ckSecondary trSec rU2' rW2' uRand2 wRand2 rand.randSec.rT
+    let .ok (zkFoldSecondary, u2Star, w2Star, trS1) := rn2
+      | return .error "romProveCompressedSNARKFull: Vesta RelaxedNIFS failed"
+    let sp2 ← romProveSpartan Vesta.RelaxedR1CSSNARK.ops pallasROTranscriptOps "Vesta"
+      Vesta.IPA.deriveU? (·.gens) (·.h) pp.shapeSecondary pp.ckSecondary trS1 u2Star w2Star rand.ipaSec
+    let .ok (snarkSecondary, _) := sp2
+      | return .error "romProveCompressedSNARKFull: Vesta Spartan failed"
+    return .ok {
+      rU1 := recSnark.rU1, rU2 := recSnark.rU2, l_u2 := recSnark.l_u2, nifsU2 := nifsU2,
+      zkFoldPrimary := zkFoldPrimary, zkFoldSecondary := zkFoldSecondary,
+      snarkPrimary := snarkPrimary, snarkSecondary := snarkSecondary,
+      zi := recSnark.zi, ri1 := recSnark.ri1, ri2 := recSnark.ri2 }
+  liftM proveBranches
 
 /-- Total number of `ByteTranscript` scalar squeezes executed during `CompressedSNARK` proving /
 verification (`rnifs_rho` + `outer_tau` + 3 Sumchecks + `ipa_alpha` + `w` + `k` IPA rounds + `c`

@@ -169,12 +169,15 @@ theorem compressedSNARK_proveIO_guard_distributional_complete
       Pr{let ok ← runGuard (BlindingSchedule.uniformNonZeroVec (extraSteps + 1))}[ok = true]) := by
   sorry
 
-/-- **Random-Oracle Distributional Completeness & Ideal-RNG TV Bound (`Finding 12`)**:
+/-- **Full-ROM Distributional Completeness & Ideal-RNG TV Bound (`D28`, `Finding 12`)**:
+stated in the unified `NovaROSpec` model (`romProveCompressedSNARKFull` /
+`romVerifyCompressedSNARKFullOut`, the same idealized protocol proved zero-knowledge in
+`ROMZK`/`Composition` and knowledge-sound in Theorems 3.4A/3.4B):
 1. Under a fresh 32-byte OS seed for `ROSeededRNG` and a shared lazy random-oracle transcript
-   (`Sha256ROSpec.randomOracle`), `romProveCompressedSNARK` followed by `romVerifyCompressedSNARKOut`
-   returns **`some (traj (extraSteps + 1))` with probability exact `1`** (even on the `< 2⁻¹⁰²⁴`
-   fallback event, since `squeezeNonZero` falls back to `1 ≠ 0` and deterministic verifier replay
-   reads identical cached digests);
+   (`NovaROSpec.randomOracle`), `romProveCompressedSNARKFull` followed by
+   `romVerifyCompressedSNARKFullOut` returns **`some (traj (extraSteps + 1))` with probability exact
+   `1`** (even on the `< 2⁻¹⁰²⁴` fallback event, since `squeezeNonZero` falls back to `1 ≠ 0` and
+   deterministic verifier replay reads identical cached digests and `VestaNIFSROSpec` challenge);
 2. Whenever the total scalar draw budget fits in `UInt64`, replacing `ROSeededRNG` across all
    `extraSteps + 1` steps AND `CompressRandomness` by ideal `BlindingSchedule.uniformVec` and
    `CompressRandomness.uniform` incurs TV distance at most
@@ -191,25 +194,25 @@ theorem compressedSNARK_rom_distributional_complete {C : Type u} {arity : Nat} {
     (hNoWrap : (extraSteps + 1) * 2 ^ nifsChallBits < min Pasta.p Pasta.q) :
     (Pr{let out? ← do
           let rngSeed ← $ᵗ Digest32
-          (simulateQ Sha256ROSpec.randomOracle do
-            let (blinds, rng') ← sampleROBlindingVec (extraSteps + 1) ⟨rngSeed, 0⟩
-            let (rand, _) ← rng'.sampleCompressRandomness pp.shapePrimary pp.shapeSecondary
+          (simulateQ NovaROSpec.randomOracle do
+            let (blinds, rng') ← liftM (sampleROBlindingVec (extraSteps + 1) ⟨rngSeed, 0⟩)
+            let (rand, _) ← liftM (rng'.sampleCompressRandomness pp.shapePrimary pp.shapeSecondary)
             let .ok recSnark := RecursiveSNARK.proveSteps pp (traj 0) advs
               (fun j => blinds.toArray.getD j {}) extraSteps | return none
-            let prfRes ← romProveCompressedSNARK pp recSnark rand
+            let prfRes ← romProveCompressedSNARKFull pp recSnark rand
             let .ok proof := prfRes | return none
-            romVerifyCompressedSNARKOut pp proof (extraSteps + 1) (traj 0)).run' ∅}[
+            romVerifyCompressedSNARKFullOut pp proof (extraSteps + 1) (traj 0)).run' ∅}[
         out? = some (traj (extraSteps + 1))] = 1) ∧
     ((6 * (extraSteps + 1) + compressRandomnessScalarCount pp.shapePrimary pp.shapeSecondary) *
         transcriptSqueezeMaxAttempts < UInt64.size →
       let roRngGame : ProbComp (Option (CompressedSNARK arity)) := do
         let rngSeed ← $ᵗ Digest32
-        (simulateQ Sha256ROSpec.randomOracle do
-          let (blinds, rng') ← sampleROBlindingVec (extraSteps + 1) ⟨rngSeed, 0⟩
-          let (rand, _) ← rng'.sampleCompressRandomness pp.shapePrimary pp.shapeSecondary
+        (simulateQ NovaROSpec.randomOracle do
+          let (blinds, rng') ← liftM (sampleROBlindingVec (extraSteps + 1) ⟨rngSeed, 0⟩)
+          let (rand, _) ← liftM (rng'.sampleCompressRandomness pp.shapePrimary pp.shapeSecondary)
           let .ok recSnark := RecursiveSNARK.proveSteps pp (traj 0) advs
             (fun j => blinds.toArray.getD j {}) extraSteps | return none
-          Except.toOption <$> romProveCompressedSNARK pp recSnark rand).run' ∅
+          Except.toOption <$> romProveCompressedSNARKFull pp recSnark rand).run' ∅
       let idealRngGame : ProbComp (Option (CompressedSNARK arity)) := do
         let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
         let rand ← CompressRandomness.uniform pp.shapePrimary pp.shapeSecondary
@@ -217,8 +220,8 @@ theorem compressedSNARK_rom_distributional_complete {C : Type u} {arity : Nat} {
                 (fun j => blinds.toArray.getD j {}) extraSteps with
         | .error _ => pure none
         | .ok recSnark =>
-            (simulateQ Sha256ROSpec.randomOracle
-              (Except.toOption <$> romProveCompressedSNARK pp recSnark rand)).run' ∅
+            (simulateQ NovaROSpec.randomOracle
+              (Except.toOption <$> romProveCompressedSNARKFull pp recSnark rand)).run' ∅
       discreteETVDist roRngGame idealRngGame ≤
         ((6 * (extraSteps + 1) +
           compressRandomnessScalarCount pp.shapePrimary pp.shapeSecondary : Nat) : ℝ≥0∞) *

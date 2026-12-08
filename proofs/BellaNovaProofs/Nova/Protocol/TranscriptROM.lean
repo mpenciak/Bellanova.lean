@@ -260,16 +260,20 @@ theorem romVerifyCompressedSNARK_eq_runtime {arity : Nat} {UserH : Type}
       (CompressedSNARK.verify pp proof numSteps z0).toOption) := by
   sorry
 
-/-- **Executable `.toOption` refinement of `romProveCompressedSNARK` (`D20` item 1`, `Finding 14`)**:
-instantiating `Sha256ROSpec` with `concreteSha256Impl` produces the exact same `Option (CompressedSNARK arity)`
+/-- **Executable `.toOption` refinement of `romProveCompressedSNARK` & `romProveCompressedSNARKFull`
+(`D20` item 1, `D28`, `Finding 14`)**: instantiating `Sha256ROSpec` with `concreteSha256Impl` (and
+`NovaROSpec` with `concreteNovaROImpl`) produces the exact same `Option (CompressedSNARK arity)`
 result (succeeding with the identical proof or failing on the exact same inputs) as
 `BellaNova.Nova.CompressedSNARK.prove` whenever `arity < 2 ^ 32`. -/
 theorem romProveCompressedSNARK_eq_runtime {arity : Nat} {UserH : Type}
     (pp : PublicParams arity UserH) (recSnark : RecursiveSNARK arity) (rand : CompressRandomness)
     (harity : arity < 2 ^ 32) :
-    (simulateQ concreteSha256Impl (romProveCompressedSNARK pp recSnark rand) :
-      Id (Except String (CompressedSNARK arity))).toOption =
-      (CompressedSNARK.prove pp recSnark rand).toOption := by
+    ((simulateQ concreteSha256Impl (romProveCompressedSNARK pp recSnark rand) :
+        Id (Except String (CompressedSNARK arity))).toOption =
+      (CompressedSNARK.prove pp recSnark rand).toOption) ∧
+    ((simulateQ concreteNovaROImpl (romProveCompressedSNARKFull pp recSnark rand) :
+        Id (Except String (CompressedSNARK arity))).toOption =
+      (CompressedSNARK.prove pp recSnark rand).toOption) := by
   sorry
 
 /-- **Succinctness of `CompressedSNARK.toBytes` (`D83`)**:

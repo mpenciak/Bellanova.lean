@@ -77,10 +77,10 @@ expressed in [`Verified-zkEVM/VCVio`](https://github.com/Verified-zkEVM/VCVio).
      witnesses), and Layer B end-to-end cycle-boundary hiding simulator
      $\mathcal{S}_{\text{IVC}}(\text{pp}, N, z_0, z_N)$ reduced to standalone
      `SaltedPrimaryHashAdversary` hiding against bit-output distinguishers.
-4. **Two random-oracle idealisations (`Q4`)**: completeness and zero knowledge are stated for
-   `romVerifyCompressedSNARK` / `romProveCompressedSNARK`, where only SHA-256 is a random oracle
-   and the final off-circuit fold `nifsU2` uses the native Poseidon challenge; knowledge soundness
-   is stated for `romVerifyCompressedSNARKFull`, where that fold's challenge is also a random
-   oracle (`NovaROSpec`). These are two different ideal verifiers. No single idealised protocol
-   is shown here to be complete, zero knowledge and knowledge sound at once.
+4. **Unified `NovaROSpec` idealised protocol (`D28`)**: ROM completeness
+   (`compressedSNARK_rom_distributional_complete`), Layer A & Layer B zero-knowledge
+   (`compressedSNARK_layerA_rom_zk`, `compressedSNARK_endToEnd_rom_zk`), and compression-boundary /
+   end-to-end knowledge soundness (Theorems 3.4A & 3.4B) are all stated against the single
+   idealised protocol (`romProveCompressedSNARKFull`, `romVerifyCompressedSNARKFull`) in
+   `NovaROSpec`, anchored to `CompressedSNARK.{prove,verify}` under `concreteNovaROImpl`.
 -/

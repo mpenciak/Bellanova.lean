@@ -143,27 +143,46 @@ def programCompressionBranchTranscript {Scalar Affine Jacobian CK Inst : Type} [
   let _ ← programTranscriptSqueeze modLimbs toLimbs false trI7 "ipa_schnorr" cIpa
   pure ()
 
+/-- Lift a `Sha256ROSpec.QueryCache` programming step onto the `Sha256ROSpec` (`.inl`) slice of
+`NovaROSpec.QueryCache`, leaving all `PallasNIFSROSpec` and `VestaNIFSROSpec` entries untouched. -/
+def liftSha256CacheProg {α : Type} (m : StateT Sha256ROSpec.QueryCache ProbComp α) :
+    StateT NovaROSpec.QueryCache ProbComp α := fun fullCache => do
+  let shaSlice : Sha256ROSpec.QueryCache := ⟨fun q => fullCache.toFn (.inl q)⟩
+  let (a, shaSlice') ← m shaSlice
+  let fullCache' : NovaROSpec.QueryCache := ⟨fun
+    | .inl q => shaSlice'.toFn q
+    | .inr q => fullCache.toFn (.inr q)⟩
+  pure (a, fullCache')
+
 /-- **Computable Witness-Free Programmable-ROM Layer-A Simulator $\mathcal{S}_{\text{Comp}}$
-(`simCompressedLayerA`, `D19` Layer A, `Finding 9`, `Finding 10`)**:
+(`simCompressedLayerA`, `D19` Layer A, `D28`, `Finding 9`, `Finding 10`)**:
 takes **only** the public `RecursiveSNARK` instance header `(pp, numSteps, z0, zi, rU1, rU2, l_u2,
-ri1, ri2)` (and optional pre-challenge `Sha256ROSpec.QueryCache` `preCache`) — **zero** witnesses
+ri1, ri2)` (and optional pre-challenge `NovaROSpec.QueryCache` `preCache`) — **zero** witnesses
 `(rW1, rW2, l_w2)`! Simulates `nifsU2` via a fresh witness-free Vesta commitment
-`⟨commitBlindedAffine pp.ckSecondary #[] rTnifsSim⟩` and programs both compression branches onto
-`preCache`. -/
+`⟨commitBlindedAffine pp.ckSecondary #[] rTnifsSim⟩`, lazily evaluates `VestaNIFSROSpec` on
+`preCache` identically to `NovaROSpec.randomOracle`, and programs both `Sha256ROSpec` compression
+branches onto the resulting cache. -/
 def simCompressedLayerA {arity : Nat} {UserH : Type}
     (pp : PublicParams arity UserH) (numSteps : Nat)
     (z0 zi : Vector VestaFp arity)
     (rU1 : Pallas.RelaxedR1CSInstance) (rU2 : Vesta.RelaxedR1CSInstance)
     (l_u2 : Vesta.R1CSInstance)
     (ri1 : VestaFp) (ri2 : PallasFp)
-    (preCache : Sha256ROSpec.QueryCache := ∅) :
-    ProbComp (CompressedSNARK arity × Sha256ROSpec.QueryCache) := do
+    (preCache : NovaROSpec.QueryCache := ∅) :
+    ProbComp (CompressedSNARK arity × NovaROSpec.QueryCache) := do
   let rTnifsSim ← $ᵗ PallasFp
   let nifsU2 : Vesta.NIFSProof :=
     ⟨BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] rTnifsSim⟩
   let uPallas := Pallas.IPA.deriveU?.getD BellaNova.Pallas.Affine.inf
   let uVesta := Vesta.IPA.deriveU?.getD BellaNova.Vesta.Affine.inf
-  let r2 := Vesta.NIFS.challenge pp.digest.primary rU2 l_u2 nifsU2.commT
+  let inp2 := Vesta.toCycleNIFSInput pp.digest.primary rU2 l_u2 nifsU2.commT
+  let (rFull2, cacheAfterNifs) ←
+    match preCache (.inr (.inr inp2)) with
+    | some v => pure (v, preCache)
+    | none => do
+        let v ← $ᵗ VestaFp
+        pure (v, preCache.cacheQuery (.inr (.inr inp2)) v)
+  let r2 := PallasFp.ofNat (rFull2.toNat % 2 ^ nifsChallBits)
   let rU2' := rU2.fold l_u2 nifsU2.commT r2
   let trBase := romInitCompressedTranscript pp.digest numSteps z0 zi rU1 rU2 l_u2 nifsU2 ri1 ri2
   let trPrim := trBase.absorbU64 "curve_branch" 0
@@ -206,7 +225,7 @@ def simCompressedLayerA {arity : Nat} {UserH : Type}
     (·.h) BellaNova.Vesta.commitChecked
     sS pp.ckSecondary uVesta rU2' rhoS.val tauS.toArray rXS.toArray rInS rYS.toArray
     betaS rUS.toArray alphaS wIpaS.val usIpaS cIpaS
-  let (_, progCache) ← (do
+  let (_, progCache) ← (liftSha256CacheProg do
     programCompressionBranchTranscript Pallas.relaxedNIFSOps Pallas.IPA.ops vestaROTranscriptOps
       Pasta.qLimbs VestaFp.toLimbs4 uPallas sP trPrim rU1 zkFoldPrimary snarkPrimary
       rhoP.val tauP.toArray rXP.toArray rInP rYP.toArray betaP rUP.toArray
@@ -214,7 +233,7 @@ def simCompressedLayerA {arity : Nat} {UserH : Type}
     programCompressionBranchTranscript Vesta.relaxedNIFSOps Vesta.IPA.ops pallasROTranscriptOps
       Pasta.pLimbs PallasFp.toLimbs4 uVesta sS trSec rU2' zkFoldSecondary snarkSecondary
       rhoS.val tauS.toArray rXS.toArray rInS rYS.toArray betaS rUS.toArray
-      alphaS wIpaS.val usIpaS cIpaS).run preCache
+      alphaS wIpaS.val usIpaS cIpaS).run cacheAfterNifs
   let prf : CompressedSNARK arity := {
     rU1 := rU1, rU2 := rU2, l_u2 := l_u2, nifsU2 := nifsU2,
     zkFoldPrimary := zkFoldPrimary, zkFoldSecondary := zkFoldSecondary,
@@ -223,7 +242,7 @@ def simCompressedLayerA {arity : Nat} {UserH : Type}
   pure (prf, progCache)
 
 /-- Quantitative 2-stage adaptive programmable-ROM ZK advantage bound for Layer A
-(`simCompressedLayerA`, `Q₁` pre-challenge and `Q₂` post-challenge `Sha256ROSpec` queries):
+(`simCompressedLayerA`, `Q₁` pre-challenge and `Q₂` post-challenge `NovaROSpec` queries):
 accounts for pre-challenge collision with the fresh uniform `nifsU2.commT` (`Q₁ / Pasta.p`),
 the `compressedSNARKTranscriptSqueezes pp` rejection-sampling tails (`< 2⁻¹⁰²⁴` each), and
 SHA-256 ratchet-seed / query collision probability (`sha256BirthdayBound`). -/
@@ -235,11 +254,12 @@ noncomputable def layerAROMZKBound {arity : Nat} {UserH : Type}
     sha256BirthdayBound (Q₁ + Q₂ + s * (1 + transcriptSqueezeMaxAttempts))
 
 /-- **Layer A — 2-Stage Adaptive Programmable-ROM Zero-Knowledge of `CompressedSNARK`
-(`D19` Layer A, `G2`, `Finding 9`, `Finding 10`)**:
-under `ValidNovaZKGenerators pp`, for **any** 2-stage adaptive distinguisher `(adv₁, adv₂)` where
-`adv₁` makes `≤ Q₁` `Sha256ROSpec` queries before adaptively choosing a valid `recSnark` (with
-single-step `rU2.u` no-wrap slack) and `adv₂` makes `≤ Q₂` post-challenge `Sha256ROSpec` queries,
-running `romProveCompressedSNARK` in `Sha256ROSpec.randomOracle` is within `layerAROMZKBound pp Q₁ Q₂`
+(`D19` Layer A, `D28`, `G2`, `Finding 9`, `Finding 10`)**:
+stated in the unified `NovaROSpec` model (`romProveCompressedSNARKFull`): under
+`ValidNovaZKGenerators pp`, for **any** 2-stage adaptive distinguisher `(adv₁, adv₂)` where
+`adv₁` makes `≤ Q₁` `NovaROSpec` queries before adaptively choosing a valid `recSnark` (with
+single-step `rU2.u` no-wrap slack) and `adv₂` makes `≤ Q₂` post-challenge `NovaROSpec` queries,
+running `romProveCompressedSNARKFull` in `NovaROSpec.randomOracle` is within `layerAROMZKBound pp Q₁ Q₂`
 TV distance of running witness-free `simCompressedLayerA` (given **only** `(rU1, rU2, l_u2, zi,
 ri1, ri2)` and `cache₁`, **zero** witnesses `(rW1, rW2, l_w2)`!) and continuing `adv₂` against `progCache`! -/
 theorem compressedSNARK_layerA_rom_zk {arity : Nat} {UserH State α : Type}
@@ -248,13 +268,13 @@ theorem compressedSNARK_layerA_rom_zk {arity : Nat} {UserH State α : Type}
     {uVesta : BellaNova.Vesta.Affine} (hUV : Vesta.IPA.deriveU? = some uVesta)
     (harity : arity < 2 ^ 32)
     (Q₁ Q₂ : Nat)
-    (adv₁ : OracleComp (unifSpec + Sha256ROSpec) (RecursiveSNARK arity × State))
-    (adv₂ : CompressedSNARK arity → State → OracleComp (unifSpec + Sha256ROSpec) α)
+    (adv₁ : OracleComp (unifSpec + NovaROSpec) (RecursiveSNARK arity × State))
+    (adv₂ : CompressedSNARK arity → State → OracleComp (unifSpec + NovaROSpec) α)
     (hQ₁ : IsROQueryBound adv₁ Q₁)
     (hQ₂ : ∀ prf st, IsROQueryBound (adv₂ prf st) Q₂) :
     let roImpl :=
-      (QueryImpl.ofLift unifSpec (StateT Sha256ROSpec.QueryCache ProbComp)) +
-        Sha256ROSpec.randomOracle
+      (QueryImpl.ofLift unifSpec (StateT NovaROSpec.QueryCache ProbComp)) +
+        NovaROSpec.randomOracle
     let isValidTarget (recSnark : RecursiveSNARK arity) : Bool :=
       (Classical.propDecidable
         (RecursiveSNARK.verify pp recSnark recSnark.i recSnark.z0 = .ok recSnark.zi ∧
@@ -265,7 +285,7 @@ theorem compressedSNARK_layerA_rom_zk {arity : Nat} {UserH State α : Type}
       else
         let rand ← CompressRandomness.uniform pp.shapePrimary pp.shapeSecondary
         (simulateQ roImpl do
-          let prfRes ← liftM (romProveCompressedSNARK pp recSnark rand)
+          let prfRes ← liftM (romProveCompressedSNARKFull pp recSnark rand)
           match prfRes with
           | .ok prf => some <$> adv₂ prf st
           | .error _ => pure none).run' cache₁

@@ -10,6 +10,17 @@ A per-commit checklist of the top-level items that warrant human verification an
 
 ---
 
+## [RG-5] Lock D22 Spec Wave decisions (D23–D30), unify on NovaROSpec, and add sampled-basis DLog reduction (2026-12-08)
+
+Finalizes and approves the `D22` Spec Wave gate (`D23`–`D30`), clearing all open questions before launching the `I2`–`I4` proof swarm.
+
+- **Unified `NovaROSpec` protocol (`D28`, `Defs.lean`, `TranscriptROM.lean`, `Completeness.lean`, `ROMZK.lean`, `Composition.lean`, `Spec.lean`)**:
+  Verify `romProveCompressedSNARKFull` mirrors `Vesta.NIFS.proveChecked` + `romProveCompressedSNARK` over `NovaROSpec` (anchored in `romProveCompressedSNARK_eq_runtime` under `concreteNovaROImpl`), `compressedSNARK_rom_distributional_complete` runs against `(romProveCompressedSNARKFull, romVerifyCompressedSNARKFullOut)`, and `simCompressedLayerA` / `simCompressedIVC` / `layerBHashReduction` / `compressedSNARK_{layerA,endToEnd}_rom_zk` operate over `NovaROSpec.QueryCache` (lazily evaluating `VestaNIFSROSpec` on `preCache` and programming `Sha256ROSpec` via `liftSha256CacheProg`).
+- **1-shot fixed-`u` & sampled-basis DLog reductions (`D29`, `ROMSoundness.lean`, `Composition.lean`)**:
+  Verify `dlogAdversaryOfFixedUROMExperiment` (`a i • Y + b i • g` on `.inl i` with fixed `g` on `.inr ()`), `romExtraction_dlrHit_fixedU_le_dlogExperiment` (`1 / |F|` loss), `publicParamsWithSampledBases` (via `PublicParams.fromComponents` + `GeneratorParams.ofGens`), and `compressedSNARK_sampledBasis_dlr_le_dlog`.
+- **§3.3 call-bound alignment, trivial-precondition corollary, & decision registry (`D23`–`D30`, `ROMSoundness.lean`, `Composition.lean`, `docs/{decisions,open-questions,TODO,README,nova-protocol-security-design,log}.md`)**:
+  Verify all 8 §3.3 sub-protocol ROM theorems bind `expectedCalls` under `IsROQueryBound prover Q` (matching `CompressionBoundaryRewinderSpec`), `compressedSNARK_endToEnd_soundness_trivialPre` is proved cleanly from `compressedSNARK_endToEnd_soundness`, and `I5`–`I8` / `Q1`–`Q6` are promoted to `D23`–`D30`.
+
 ## [RG-4] Add Nova protocol security Spec Wave and split into parallel wave modules (D22) (2026-12-08)
 
 Lands the reviewed `D22` specification gate for Milestone `I` (cryptographic completeness, interactive & ROM knowledge soundness, and Layer-A/Layer-B zero-knowledge) together with the upstream runtime/proof prerequisites, split into an acyclic wave module DAG ready for parallel swarm implementation once `I5`–`I8` and `Q1`–`Q6` in `docs/open-questions.md` are resolved.
