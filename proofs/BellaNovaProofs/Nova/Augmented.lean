@@ -259,37 +259,6 @@ theorem pallas_assertNativeMatchesLimbs_verified {H : Type} :
       (fun xl => assertNativeMatchesLimbs (H := H) 64 novaHashBits xl.1 xl.2) :=
   pallas_assertNativeMatchesLimbs_relocVerified.verified
 
-/-- Unconditional soundness of the prover-input checks (`onCurve` on `fresh.commW`/`commT`, and
-canonical `fresh.x < m`) at the start of `cycleNovaNIFSVerifyCheckedCompact`. Holds with **no**
-`RunningValid` precondition on `inp.running`. -/
-theorem cycleNovaNIFSVerifyCheckedCompact_proverChecks_sound
-    {F H : Type} [FieldModel F] {arity k rate : Nat} (hr : 0 < rate)
-    (params : PoseidonParams F (rate + 1)) (b : F) (w cw : Nat) (mLimbs : Limbs k F)
-    (fullBits challBits : Nat) (hle : challBits ≤ fullBits)
-    (hw : 2 ^ w ≤ FieldModel.modulus F) (hmBd : limbsBounded w mLimbs)
-    (n : Nat) (env : Env F) (inp : CycleNovaNIFSInput arity k (Lin F))
-    (hc : ConstraintsHold env
-      ((cycleNovaNIFSVerifyCheckedCompact (arity := arity) (F := F) (H := H) hr params b w cw
-        mLimbs fullBits challBits hle inp).ops n)) :
-    (onCurve b (evalShape (In := CurvePoint) env inp.fresh.commW) ∧
-      onCurve b (evalShape (In := CurvePoint) env inp.commT)) ∧
-    (∀ j (hj : j < arity),
-      limbsBounded w (evalShape (In := Limbs k) env inp.fresh.x[j]) ∧
-      limbsToNat w (evalShape (In := Limbs k) env inp.fresh.x[j]) < limbsToNat w mLimbs) := by
-  dsimp only [cycleNovaNIFSVerifyCheckedCompact, cycleNovaNIFSVerifyCheckedWith] at hc
-  simp only [constraintsHold_scope, Circuit.constraintsHold_bind_eq] at hc
-  obtain ⟨hc1, hc2, hc3, _⟩ := hc
-  have h1 := (assertOnCurve_sound (F := F) (H := H) b).apply (n := n) (env := env)
-    (x := inp.fresh.commW) trivial hc1
-  have h2 := (assertOnCurve_sound (F := F) (H := H) b).apply (env := env)
-    (x := inp.commT) trivial hc2
-  have hcanon := (assertLimbsCanonicalFast_implements (F := F) (H := H) (k := k) (w := w)
-    (mLimbs := mLimbs) hw hmBd).sound
-  refine ⟨⟨h1, h2⟩, fun j hj => ?_⟩
-  obtain ⟨m', hm'⟩ := Circuit.constraintsHold_forVec_get env _ inp.fresh.x
-    (assertLimbsCanonicalFast w mLimbs) hc3 j hj
-  exact hcanon.apply (n := m') (env := env) (x := inp.fresh.x[j]) trivial hm'
-
 end PastaParams
 
 /-! ## Running-Instance Validity and Default Helpers -/
@@ -643,74 +612,6 @@ private theorem allocCycleR1CS_spec (arity k : Nat)
           have h := (by assumption : ∀ _ _, _ ≤ _ → _ → post _ _ _)
           exact h _ _ (by omega) (by grind)
 
-/-- Combined 4-mode `Std.WP.Triple` for `cycleNovaNIFSVerifyCheckedCompact` inside augmented
-circuits: in `.sound` mode requires **no** `CycleRunningValid` precondition and delivers both
-unconditional prover-input checks (`onCurve`, canonical `fresh.x < m`) and the conditional NIFS
-fold postcondition; in `.complete` and `.causal` modes delegates directly to `RelocVerified`. -/
-private theorem cycleNovaNIFSVerifyCheckedCompact_augSpec
-    {F' H' : Type} [FieldModel F'] {arity k rate : Nat} (hr : 0 < rate)
-    (params : PoseidonParams F' (rate + 1)) (b : F') (w cw : Nat) (mLimbs : Limbs k F')
-    (fullBits challBits : Nat) (hle : challBits ≤ fullBits)
-    (hw : 2 ^ w ≤ FieldModel.modulus F') (hmBd : limbsBounded w mLimbs)
-    (hv : (cycleNovaNIFSVerifyCheckedSpec (F := F') (H := H') (arity := arity) (rate := rate) hr
-        (poseidonPerm params) b w mLimbs challBits).RelocVerified
-      (cycleNovaNIFSVerifyCheckedCompact (arity := arity) (F := F') (H := H') hr params b w cw
-        mLimbs fullBits challBits hle))
-    (inp : CycleNovaNIFSInput arity k (Lin F'))
-    (post : CycleRelaxedR1CSInstance arity k (Lin F') → CMode F' H' → Nat → Prop)
-    (eposts : Std.WP.EStackEnd) :
-    Std.WP.Triple
-      (cycleNovaNIFSVerifyCheckedCompact (arity := arity) (F := F') (H := H') hr params b w cw
-        mLimbs fullBits challBits hle inp)
-      (fun mode n =>
-        (match mode with
-          | .sound _ => True
-          | .complete h env =>
-              (cycleNovaNIFSVerifyCheckedSpec (H := H') hr (poseidonPerm params) b w mLimbs
-                challBits).pre (evalShape env inp) ∧
-              (cycleNovaNIFSVerifyCheckedSpec (H := H') hr (poseidonPerm params) b w mLimbs
-                challBits).advice h (evalShape env inp)
-          | .causal b' => AllWires.all (Lin.wfBelow b' n) inp) ∧
-        ∀ out m, n ≤ m →
-          (match mode with
-            | .sound env =>
-                (onCurve b (evalShape (In := CurvePoint) env inp.fresh.commW) ∧
-                  onCurve b (evalShape (In := CurvePoint) env inp.commT)) ∧
-                (∀ j (hj : j < arity),
-                  limbsBounded w (evalShape (In := Limbs k) env inp.fresh.x[j]) ∧
-                  limbsToNat w (evalShape (In := Limbs k) env inp.fresh.x[j]) < limbsToNat w mLimbs) ∧
-                (CycleRunningValid b w
-                  (evalShape (In := CycleRelaxedR1CSInstance arity k) env inp.running) →
-                  (cycleNovaNIFSVerifyCheckedSpec (H := H') hr (poseidonPerm params) b w mLimbs
-                    challBits).post (evalShape env inp) (evalShape env out))
-            | .complete _ env =>
-                (cycleNovaNIFSVerifyCheckedSpec (H := H') hr (poseidonPerm params) b w mLimbs
-                  challBits).post (evalShape env inp) (evalShape env out)
-            | .causal b' => AllWires.all (Lin.wfBelow b' m) out) →
-          post out mode m)
-      post eposts := by
-  constructor
-  intro mode n ⟨hpre, hcont⟩
-  rw [wp_circuit_eq]
-  cases mode with
-  | sound env =>
-      intro hc
-      have hchk := cycleNovaNIFSVerifyCheckedCompact_proverChecks_sound hr params b w cw mLimbs
-        fullBits challBits hle hw hmBd n env inp hc
-      exact hcont _ _ (Nat.le_add_right n _) ⟨hchk.1, hchk.2, fun hrun => hv.sound n env inp hrun hc⟩
-  | complete h env =>
-      intro hh
-      have hc := hv.complete n h env inp hpre.1 hpre.2 hh
-      exact ⟨hc, hcont _ _ (Nat.le_add_right n _) (hv.sound n env inp hpre.1 hc)⟩
-  | causal b' =>
-      cases b' with
-      | false =>
-          have ⟨hc, hout⟩ := hv.causal n inp (LawfulShape.all_wfBelow_false_iff.mp hpre)
-          exact ⟨hc, hcont _ _ (Nat.le_add_right n _) (LawfulShape.all_wfBelow_false_iff.mpr hout)⟩
-      | true =>
-          exact ⟨hv.noPub_ops n inp hpre, hv.auxOnlyCausal n inp hpre,
-            hcont _ _ (Nat.le_add_right n _) (hv.out_wfBelow n inp hpre)⟩
-
 private theorem condAssertCycleRelaxedEq_spec {F' H' : Type} [FieldModel F'] {arity k : Nat}
     (cond : Lin F') (a b : CycleRelaxedR1CSInstance arity k (Lin F'))
     (post : Unit → CMode F' H' → Nat → Prop) (eposts : Std.WP.EStackEnd) :
@@ -1010,16 +911,17 @@ def secondaryAugmentedProp (pubIO : Vector PallasFp 2) : Prop :=
     (U1Next : CycleRelaxedR1CSInstance 2 4 PallasFp),
     (i = 0 → U1 = defaultCycleRelaxedInstance 2 4 ∧ u1.x[1] = defaultZeroLimbs 4) ∧
     (i ≠ 0 → u1.x[1] = (secondaryIVCHashOut ppDigest i U1 ri).hLimbs) ∧
+    CycleRunningValid Pallas.b 64 U1 ∧
+    (∀ j (hj : j < 2), limbsToNat 64 U1.x[j] < Pasta.q) ∧
+    U1.u.toNat + 2 ^ 128 < Pasta.p ∧
     (onCurve Pallas.b u1.commW ∧ onCurve Pallas.b commT1) ∧
     (∀ j (hj : j < 2), limbsBounded 64 u1.x[j] ∧ limbsToNat 64 u1.x[j] < Pasta.q) ∧
-    (CycleRunningValid Pallas.b 64 U1 →
-      U1Next = secondaryNIFSFold ppDigest U1 u1 commT1 ∧
+    (U1Next = secondaryNIFSFold ppDigest U1 u1 commT1 ∧
       CycleRunningValid Pallas.b 64 U1Next ∧
       (∀ j (hj : j < 2), limbsToNat 64 U1Next.x[j] < Pasta.q) ∧
-      (U1.u.toNat + 2 ^ 128 < Pasta.p →
-        U1Next.u.toNat =
-          U1.u.toNat + (secondaryNIFSChallenge ppDigest U1 u1 commT1).toNat % 2 ^ 128 ∧
-        U1Next.u.toNat < Pasta.q)) ∧
+      U1Next.u.toNat =
+        U1.u.toNat + (secondaryNIFSChallenge ppDigest U1 u1 commT1).toNat % 2 ^ 128 ∧
+      U1Next.u.toNat < Pasta.q) ∧
     (pubIO[0].toNat < 2 ^ novaHashBits ∧
       limbsBounded 64 u1.x[0] ∧
       limbsToNat 64 u1.x[0] = pubIO[0].toNat) ∧
@@ -1031,6 +933,7 @@ def secondaryAugmentedAdvice (h : SecondaryAdvice) (pubIO : Vector PallasFp 2) :
   (h.i ≠ 0 → h.u1.x[1] = (secondaryIVCHashOut h.ppDigest h.i h.U1 h.ri).hLimbs) ∧
   CycleRunningValid Pallas.b 64 h.U1 ∧
   (∀ j (hj : j < 2), limbsToNat 64 h.U1.x[j] < Pasta.q) ∧
+  h.U1.u.toNat + 2 ^ 128 < Pasta.p ∧
   (onCurve Pallas.b h.u1.commW ∧ onCurve Pallas.b h.commT1) ∧
   (∀ j (hj : j < 2), limbsBounded 64 h.u1.x[j] ∧ limbsToNat 64 h.u1.x[j] < Pasta.q) ∧
   (pubIO[0].toNat < 2 ^ novaHashBits ∧ limbsToNat 64 h.u1.x[0] = pubIO[0].toNat) ∧
@@ -1156,9 +1059,8 @@ private theorem secondaryAugmentedBody_triple (pubIO : Vector (Lin PallasFp) 2) 
       Std.WP.EStackEnd.mk := by
   have hHash := (pallas_ivcStateHashCompact_relocVerified (stateArity := 0) (ioArity := 2)
     (H := SecondaryAdvice)).spec
-  have hNifs := cycleNovaNIFSVerifyCheckedCompact_augSpec (by omega) Pallas.poseidonT3Params
-    Pallas.b 64 66 qLimbsPallas 255 128 (by omega) pallas_two_pow_64_le limbsBounded_qLimbsPallas
-    (pallas_cycleNovaNIFSVerifyCheckedCompact_relocVerified (arity := 2) (H := SecondaryAdvice))
+  have hNifs := (pallas_cycleNovaNIFSVerifyCheckedCompact_relocVerified (arity := 2)
+    (H := SecondaryAdvice)).spec
   unfold secondaryAugmentedBody
   vcgen [allocCycleRelaxed_spec, allocCycleR1CS_spec, allocCurvePoint_spec,
     condAssertCycleRelaxedEq_spec, condAssertLimbsEq_spec, hHash, hNifs,
@@ -1199,45 +1101,65 @@ private theorem secondaryAugmentedBody_triple (pubIO : Vector (Lin PallasFp) 2) 
     rename_i h env hadv _ _ hU1 hu1 hcommT1 _ _ _ _ _ _ _
     simp only [cycleNovaNIFSVerifyCheckedSpec, evalShape_cycleNovaNIFSInput,
       limbsToNat_qLimbsPallas, hU1, hu1, hcommT1]
-    exact ⟨hadv.2.2.1, hadv.2.2.2.2.1, hadv.2.2.2.2.2.1, hadv.2.2.2.1⟩
+    have hmin : min (FieldModel.modulus PallasFp) Pasta.q = Pasta.p := by
+      change min Pasta.p Pasta.q = Pasta.p; decide
+    have hu : FieldModel.toNat h.U1.u < min (FieldModel.modulus PallasFp) Pasta.q - 2 ^ 128 := by
+      change h.U1.u.toNat < min (FieldModel.modulus PallasFp) Pasta.q - 2 ^ 128
+      rw [hmin]; have := hadv.2.2.2.2.1; omega
+    exact ⟨trivial, ⟨hadv.2.2.1.1, hadv.2.2.1.2.1⟩,
+      fun j hj => ⟨hadv.2.2.1.2.2 j hj, hadv.2.2.2.1 j hj⟩, hu,
+      hadv.2.2.2.2.2.1, hadv.2.2.2.2.2.2.1⟩
   case vc12.complete =>
     rename_i h env hadv _ _ _ hu1 _ _ _ _ _ _ _ _ _ _
     have hu1x0 : evalShape (In := Limbs 4) env u1.x[0] = h.u1.x[0] := by
       simpa [evalShape_cycleR1CS, Vector.getElem_map] using
         congrArg (fun u : CycleR1CSInstance 2 4 PallasFp => u.x[0]) hu1
-    have hPub0 := hadv.2.2.2.2.2.2.1
+    have hPub0 := hadv.2.2.2.2.2.2.2.1
     simp only [evalShape_vec, Vector.getElem_map] at hPub0
     rw [hu1x0]
-    exact ⟨hPub0.1, (hadv.2.2.2.2.2.1 0 (by omega)).1, hPub0.2⟩
+    exact ⟨hPub0.1, (hadv.2.2.2.2.2.2.1 0 (by omega)).1, hPub0.2⟩
   case vc13.complete =>
     rename_i h env hadv hpp hi hU1 hu1 hcommT1 _ hrNext _ _ _ _ _ hFold hhOut _
     simp only [cycleNovaNIFSVerifyCheckedSpec, evalShape_cycleNovaNIFSInput,
       hpp, hU1, hu1, hcommT1] at hFold
     have hU1NextEq : evalShape (In := CycleRelaxedR1CSInstance 2 4) env U1Next =
-        secondaryNIFSFold h.ppDigest h.U1 h.u1 h.commT1 := hFold.2.2.1
+        secondaryNIFSFold h.ppDigest h.U1 h.u1 h.commT1 := hFold.2.2.2.2.2.1
     simp only [ivcStateHashSpec, evalShape_ivcStateHashInput, evalShape_ivcHashOut,
       Lin.eval_add, Lin.eval_one, hpp, hi, hU1NextEq, hrNext] at hhOut
     have hOutNat : Lin.eval env hOut.hNative =
         (secondaryIVCHashOut h.ppDigest (h.i + 1)
           (secondaryNIFSFold h.ppDigest h.U1 h.u1 h.commT1) h.rNext).hNative := by
       simpa [secondaryIVCHashOut, ivcStateHash] using congrArg IVCHashOut.hNative hhOut.1
-    have hPub1 := hadv.2.2.2.2.2.2.2
+    have hPub1 := hadv.2.2.2.2.2.2.2.2
     simp only [evalShape_vec, Vector.getElem_map] at hPub1
     rw [hOutNat]; exact hPub1
   case vc14.sound =>
     rename_i env _ _ _ _ _ _ _ _ hisBase hU1Base hu1x1Base hhIn hu1x1Rec hNifsRes hhOut hMatchRes hPub1
-    obtain ⟨hOnC, hFreshX, hFold⟩ := hNifsRes
-    simp only [limbsToNat_qLimbsPallas] at hFreshX
+    simp only [cycleNovaNIFSVerifyCheckedSpec, evalShape_cycleNovaNIFSInput,
+      limbsToNat_qLimbsPallas] at hNifsRes
+    obtain ⟨⟨hRunW, hRunE⟩, hRunX, hRunU, hOnC, hFreshX, hEqF, hW', hE', hX', hU'⟩ := hNifsRes
     simp only [evalShape_defaultCycleRelaxedInstanceLin, evalShape_defaultZeroLimbsLin,
       ivcStateHashSpec, evalShape_ivcStateHashInput, evalShape_ivcHashOut,
       Lin.eval_sub, Lin.eval_one, Lin.eval_add] at hU1Base hu1x1Base hhIn hu1x1Rec hhOut
+    have htoNat : ∀ x : PallasFp, FieldModel.toNat x = x.toNat :=
+      fun x => (FieldModel.primeField_toNat x).symm
+    have hmin : min (FieldModel.modulus PallasFp) Pasta.q = Pasta.p := by
+      change min Pasta.p Pasta.q = Pasta.p; decide
+    have hRunULt : (evalShape (In := CycleRelaxedR1CSInstance 2 4) env U1).u.toNat + 2 ^ 128 < Pasta.p := by
+      rw [hmin, htoNat] at hRunU
+      have : 2 ^ 128 ≤ Pasta.p := by decide
+      omega
+    have hU'Res := hU' (by rw [hmin]; decide)
+    rw [htoNat, htoNat, htoNat] at hU'Res
     refine ⟨Lin.eval env ppDigest, Lin.eval env i,
       evalShape (In := CycleRelaxedR1CSInstance 2 4) env U1,
       evalShape (In := CycleR1CSInstance 2 4) env u1,
       evalShape (In := CurvePoint) env commT1,
       Lin.eval env ri, Lin.eval env rNext,
       evalShape (In := CycleRelaxedR1CSInstance 2 4) env U1Next,
-      ?_, ?_, hOnC, ?_, ?_, ?_, ?_⟩
+      ?_, ?_, ⟨hRunW, hRunE, fun j hj => (hRunX j hj).1⟩, fun j hj => (hRunX j hj).2,
+      hRunULt, hOnC, hFreshX, ⟨hEqF, ⟨hW', hE', fun j hj => (hX' j hj).1⟩,
+        fun j hj => (hX' j hj).2, hU'Res.1, hU'Res.2⟩, ?_, ?_⟩
     · intro hi0
       have his1 : Lin.eval env isBase = (1 : PallasFp) := by simp [hisBase, hi0]
       exact ⟨eq_of_cond_one hU1Base his1, by
@@ -1249,18 +1171,7 @@ private theorem secondaryAugmentedBody_triple (pubIO : Vector (Lin PallasFp) 2) 
       have hInLimbs := congrArg IVCHashOut.hLimbs hhIn.1
       simpa [evalShape_cycleR1CS, Vector.getElem_map, secondaryIVCHashOut, ivcStateHash] using
         heq.trans hInLimbs
-    · intro j hj
-      simpa [evalShape_cycleR1CS, Vector.getElem_map] using hFreshX j hj
-    · intro hrun
-      have hpost := hFold hrun
-      simp only [cycleNovaNIFSVerifyCheckedSpec, evalShape_cycleNovaNIFSInput,
-        limbsToNat_qLimbsPallas] at hpost
-      obtain ⟨_, _, hEqF, hW', hE', hX', hU'⟩ := hpost
-      refine ⟨hEqF, ⟨hW', hE', fun j hj => (hX' j hj).1⟩, fun j hj => (hX' j hj).2, fun hnw => ?_⟩
-      exact hU' ⟨hnw, Nat.lt_trans hnw (by decide : Pasta.p < Pasta.q)⟩
-    · have htoNat : ∀ x : PallasFp, FieldModel.toNat x = x.toNat :=
-        fun x => (FieldModel.primeField_toNat x).symm
-      simpa [evalShape_vec, evalShape_cycleR1CS, Vector.getElem_map, htoNat] using hMatchRes
+    · simpa [evalShape_vec, evalShape_cycleR1CS, Vector.getElem_map, htoNat] using hMatchRes
     · have hOutNat := congrArg IVCHashOut.hNative hhOut.1
       simpa [evalShape_vec, Vector.getElem_map, secondaryIVCHashOut, ivcStateHash] using
         hPub1.trans hOutNat
@@ -1368,6 +1279,10 @@ theorem secondaryAugmentedAdvice_mkBase (ppDigest : PallasFp)
     fun j hj => by
       simp only [SecondaryAdvice.mkBase]
       rw [limbsToNat_defaultCycleRelaxedInstance]; decide,
+    by
+      simp only [SecondaryAdvice.mkBase, defaultCycleRelaxedInstance]
+      change FieldModel.toNat (0 : PallasFp) + 2 ^ 128 < Pasta.p
+      rw [FieldModel.toNat_zero]; decide,
     honC, fun j hj => ?_, ⟨hpub0Lt, hpub0Eq⟩, ?_⟩
   · simp only [SecondaryAdvice.mkBase]
     match j with
@@ -1409,16 +1324,18 @@ def primaryAugmentedProp (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity))
       u2.x[0] = (primaryIVCHashOut ppDigest i z0 zi U2 ri).hLimbs ∧
       pubIO[1] = ((limbsToNat 64 u2.x[1] : Nat) : VestaFp) ∧
       pubIO[1].toNat = limbsToNat 64 u2.x[1]) ∧
+    CycleRunningValid Vesta.b 64 U2 ∧
+    (∀ j (hj : j < 2), limbsToNat 64 U2.x[j] < Pasta.p) ∧
+    U2.u.toNat + 2 ^ 128 < Pasta.p ∧
     (onCurve Vesta.b u2.commW ∧ onCurve Vesta.b commT2) ∧
     (∀ j (hj : j < 2), limbsBounded 64 u2.x[j] ∧ limbsToNat 64 u2.x[j] < Pasta.p) ∧
-    (i ≠ 0 → CycleRunningValid Vesta.b 64 U2 →
+    (i ≠ 0 →
       U2Next = primaryNIFSFold ppDigest U2 u2 commT2 ∧
       CycleRunningValid Vesta.b 64 U2Next ∧
       (∀ j (hj : j < 2), limbsToNat 64 U2Next.x[j] < Pasta.p) ∧
-      (U2.u.toNat + 2 ^ 128 < Pasta.p →
-        U2Next.u.toNat =
-          U2.u.toNat + (primaryNIFSChallenge ppDigest U2 u2 commT2).toNat % 2 ^ 128 ∧
-        U2Next.u.toNat < Pasta.p)) ∧
+      U2Next.u.toNat =
+        U2.u.toNat + (primaryNIFSChallenge ppDigest U2 u2 commT2).toNat % 2 ^ 128 ∧
+      U2Next.u.toNat < Pasta.p) ∧
     (stepSpec.pre zi → stepSpec.post zi zNext) ∧
     pubIO[0] = (primaryIVCHashOut ppDigest (i + 1) z0 zNext U2Next rNext).hNative
 
@@ -1429,6 +1346,7 @@ def primaryAugmentedAdvice (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity
   (h.i ≠ 0 → h.u2.x[0] = (primaryIVCHashOut h.ppDigest h.i h.z0 h.zi h.U2 h.ri).hLimbs) ∧
   CycleRunningValid Vesta.b 64 h.U2 ∧
   (∀ j (hj : j < 2), limbsToNat 64 h.U2.x[j] < Pasta.p) ∧
+  h.U2.u.toNat + 2 ^ 128 < Pasta.p ∧
   (onCurve Vesta.b h.u2.commW ∧ onCurve Vesta.b h.commT2) ∧
   (∀ j (hj : j < 2), limbsBounded 64 h.u2.x[j] ∧ limbsToNat 64 h.u2.x[j] < Pasta.p) ∧
   stepSpec.pre h.zi ∧
@@ -1447,6 +1365,7 @@ def exactPrimaryAdvice (step : C)
   (h.i ≠ 0 → h.u2.x[0] = (primaryIVCHashOut h.ppDigest h.i h.z0 h.zi h.U2 h.ri).hLimbs) ∧
   CycleRunningValid Vesta.b 64 h.U2 ∧
   (∀ j (hj : j < 2), limbsToNat 64 h.U2.x[j] < Pasta.p) ∧
+  h.U2.u.toNat + 2 ^ 128 < Pasta.p ∧
   (onCurve Vesta.b h.u2.commW ∧ onCurve Vesta.b h.commT2) ∧
   (∀ j (hj : j < 2), limbsBounded 64 h.u2.x[j] ∧ limbsToNat 64 h.u2.x[j] < Pasta.p) ∧
   ExactHonestStep step h.userAdvice h.zi zNext ∧
@@ -1542,9 +1461,7 @@ private theorem primaryAugmentedProp_of_vc {stepSpec : Spec VestaFp UserH (Vec a
     (hziBase : isBase = 0 ∨ zi = z0)
     (hhIn : hIn = primaryIVCHashOut ppDigest i z0 zi U2 ri)
     (hu2x0Rec : 1 - isBase = 0 ∨ u2.x[0] = hIn.hLimbs)
-    (hOnC : onCurve Vesta.b u2.commW ∧ onCurve Vesta.b commT2)
-    (hFreshX : ∀ j (hj : j < 2), limbsBounded 64 u2.x[j] ∧ limbsToNat 64 u2.x[j] < Pasta.p)
-    (hFold : CycleRunningValid Vesta.b 64 U2 →
+    (hFold :
       (cycleNovaNIFSVerifyCheckedSpec (F := VestaFp) (H := PrimaryAdvice arity UserH) (rate := 2)
         (by omega) (poseidonPerm Vesta.poseidonT3Params) Vesta.b 64 pLimbsVesta 128).post
         ⟨ppDigest, U2, u2, commT2⟩ U2Folded)
@@ -1555,8 +1472,20 @@ private theorem primaryAugmentedProp_of_vc {stepSpec : Spec VestaFp UserH (Vec a
     (hSecOut : secOut = if isBase = 1 then (0 : VestaFp) else ((limbsToNat 64 u2.x[1] : Nat) : VestaFp))
     (hPub1 : pubIO[1] = secOut) :
     primaryAugmentedProp stepSpec pubIO := by
+  have hpost := hFold
+  simp only [cycleNovaNIFSVerifyCheckedSpec, limbsToNat_pLimbsVesta] at hpost
+  obtain ⟨⟨hRunW, hRunE⟩, hRunX, hRunU, hOnC, hFreshX, hEqF, hW', hE', hX', hU'⟩ := hpost
+  have htoNat : ∀ x : VestaFp, FieldModel.toNat x = x.toNat :=
+    fun x => (FieldModel.primeField_toNat x).symm
+  have hmin : min (FieldModel.modulus VestaFp) Pasta.p = Pasta.p := by
+    change min Pasta.q Pasta.p = Pasta.p; decide
+  have hRunULt : U2.u.toNat + 2 ^ 128 < Pasta.p := by
+    rw [hmin, htoNat] at hRunU
+    have : 2 ^ 128 ≤ Pasta.p := by decide
+    omega
   refine ⟨ppDigest, i, z0, zi, U2, u2, commT2, ri, rNext, U2Next, zNext,
-    ?_, ?_, hOnC, hFreshX, ?_, hzNext, ?_⟩
+    ?_, ?_, ⟨hRunW, hRunE, fun j hj => (hRunX j hj).1⟩, fun j hj => (hRunX j hj).2,
+    hRunULt, hOnC, hFreshX, ?_, hzNext, ?_⟩
   · intro hi0
     have his1 : isBase = 1 := by simp [hisBase, hi0]
     exact ⟨eq_of_cond_one hziBase his1, by simpa [his1] using hSelU2Res,
@@ -1572,15 +1501,13 @@ private theorem primaryAugmentedProp_of_vc {stepSpec : Spec VestaFp UserH (Vec a
     refine ⟨heq.trans (congrArg IVCHashOut.hLimbs hhIn), hpub1Eq, ?_⟩
     rw [hpub1Eq]
     exact FieldModel.toNat_natCast_of_lt hltQ
-  · intro hiNe hrun
+  · intro hiNe
     have his0 : isBase = 0 := by simp [hisBase, hiNe]
     have hNextEq : U2Next = U2Folded := by simpa [his0] using hSelU2Res
-    have hpost := hFold hrun
-    simp only [cycleNovaNIFSVerifyCheckedSpec, limbsToNat_pLimbsVesta] at hpost
-    obtain ⟨_, _, hEqF, hW', hE', hX', hU'⟩ := hpost
+    have hU'Res := hU' (by rw [hmin]; decide)
+    rw [htoNat, htoNat, htoNat] at hU'Res
     rw [hNextEq]
-    refine ⟨hEqF, ⟨hW', hE', fun j hj => (hX' j hj).1⟩, fun j hj => (hX' j hj).2, fun hnw => ?_⟩
-    exact hU' ⟨Nat.lt_trans hnw pasta_p_lt_vesta_modulus, hnw⟩
+    exact ⟨hEqF, ⟨hW', hE', fun j hj => (hX' j hj).1⟩, fun j hj => (hX' j hj).2, hU'Res.1, hU'Res.2⟩
   · exact hPub0.trans (congrArg IVCHashOut.hNative hhOut)
 
 /-- Wrapper around `primaryAugmentedProp_of_vc` taking the raw `Lin`-level postconditions emitted
@@ -1603,16 +1530,11 @@ private theorem primaryAugmentedProp_of_vc_lin
       (evalShape (In := IVCHashOut 4) env hIn))
     (hu2x0Rec : Lin.eval env (1 - isBase) = 0 ∨
       evalShape (In := Limbs 4) env u2.x[0] = evalShape (In := Limbs 4) env hIn.hLimbs)
-    (hNifsRes : (onCurve Vesta.b (evalShape (In := CurvePoint) env u2.commW) ∧
-        onCurve Vesta.b (evalShape (In := CurvePoint) env commT2)) ∧
-      (∀ j (hj : j < 2),
-        limbsBounded 64 (evalShape (In := Limbs 4) env u2.x[j]) ∧
-        limbsToNat 64 (evalShape (In := Limbs 4) env u2.x[j]) < limbsToNat 64 pLimbsVesta) ∧
-      (CycleRunningValid Vesta.b 64 (evalShape (In := CycleRelaxedR1CSInstance 2 4) env U2) →
-        (cycleNovaNIFSVerifyCheckedSpec (F := VestaFp) (H := PrimaryAdvice arity UserH) (rate := 2)
-          (by omega) (poseidonPerm Vesta.poseidonT3Params) Vesta.b 64 pLimbsVesta 128).post
-          (evalShape env (CycleNovaNIFSInput.mk ppDigest U2 u2 commT2))
-          (evalShape (In := CycleRelaxedR1CSInstance 2 4) env U2Folded)))
+    (hNifsRes :
+      (cycleNovaNIFSVerifyCheckedSpec (F := VestaFp) (H := PrimaryAdvice arity UserH) (rate := 2)
+        (by omega) (poseidonPerm Vesta.poseidonT3Params) Vesta.b 64 pLimbsVesta 128).post
+        (evalShape env (CycleNovaNIFSInput.mk ppDigest U2 u2 commT2))
+        (evalShape (In := CycleRelaxedR1CSInstance 2 4) env U2Folded))
     (hSelU2Res : evalShape (In := CycleRelaxedR1CSInstance 2 4) env U2Next =
       if Lin.eval env isBase = 1
       then evalShape (In := CycleRelaxedR1CSInstance 2 4) env (defaultCycleRelaxedInstanceLin 2 4)
@@ -1628,8 +1550,6 @@ private theorem primaryAugmentedProp_of_vc_lin
       if Lin.eval env isBase = 1 then Lin.eval env 0 else Lin.eval env (limbsToField 64 u2.x[1]))
     (hPub1 : Lin.eval env pubIO[1] = Lin.eval env secOut) :
     primaryAugmentedProp stepSpec (evalShape (In := Vec 2) env pubIO) := by
-  obtain ⟨hOnC, hFreshX, hFold⟩ := hNifsRes
-  simp only [limbsToNat_pLimbsVesta] at hFreshX
   rw [evalShape_defaultCycleRelaxedInstanceLin] at hSelU2Res
   rw [Lin.eval_sub, Lin.eval_one] at hu2x0Rec
   rw [Lin.eval_zero, limbsToField_eval] at hSecOut
@@ -1656,22 +1576,15 @@ private theorem primaryAugmentedProp_of_vc_lin
       if Lin.eval env isBase = 1 then (0 : VestaFp)
       else ((limbsToNat 64 (evalShape (In := CycleR1CSInstance 2 4) env u2).x[1] : Nat) : VestaFp) := by
     rw [evalShape_cycleR1CS, Vector.getElem_map]; exact hSecOut
-  have hFreshX' : ∀ j (hj : j < 2),
-      limbsBounded 64 (evalShape (In := CycleR1CSInstance 2 4) env u2).x[j] ∧
-      limbsToNat 64 (evalShape (In := CycleR1CSInstance 2 4) env u2).x[j] < Pasta.p := by
-    intro j hj; rw [evalShape_cycleR1CS, Vector.getElem_map]; exact hFreshX j hj
-  have hFold' : CycleRunningValid Vesta.b 64 (evalShape (In := CycleRelaxedR1CSInstance 2 4) env U2) →
+  have hFold' :
       (cycleNovaNIFSVerifyCheckedSpec (F := VestaFp) (H := PrimaryAdvice arity UserH) (rate := 2)
         (by omega) (poseidonPerm Vesta.poseidonT3Params) Vesta.b 64 pLimbsVesta 128).post
         ⟨Lin.eval env ppDigest, evalShape (In := CycleRelaxedR1CSInstance 2 4) env U2,
           evalShape (In := CycleR1CSInstance 2 4) env u2, evalShape (In := CurvePoint) env commT2⟩
         (evalShape (In := CycleRelaxedR1CSInstance 2 4) env U2Folded) := by
-    intro hrun
-    have hf := hFold hrun
-    rw [evalShape_cycleNovaNIFSInput] at hf
-    exact hf
+    simpa only [evalShape_cycleNovaNIFSInput] using hNifsRes
   exact primaryAugmentedProp_of_vc (u2 := evalShape (In := CycleR1CSInstance 2 4) env u2)
-    hisBase hziBase hhIn' hu2x0' hOnC hFreshX' hFold' hSelU2Res hzNext hhOut' hpub0' hSecOut' hpub1'
+    hisBase hziBase hhIn' hu2x0' hFold' hSelU2Res hzNext hhOut' hpub0' hSecOut' hpub1'
 
 /-- Unified single-pass `Std.WP.Triple` for `primaryAugmentedBody step` covering:
 - `.sound env`: soundness against `primaryAugmentedProp stepSpec`,
@@ -1692,6 +1605,7 @@ private theorem primaryAugmentedBody_triple (step : C)
             (h.i ≠ 0 → h.u2.x[0] = (primaryIVCHashOut h.ppDigest h.i h.z0 h.zi h.U2 h.ri).hLimbs) ∧
             CycleRunningValid Vesta.b 64 h.U2 ∧
             (∀ j (hj : j < 2), limbsToNat 64 h.U2.x[j] < Pasta.p) ∧
+            h.U2.u.toNat + 2 ^ 128 < Pasta.p ∧
             (onCurve Vesta.b h.u2.commW ∧ onCurve Vesta.b h.commT2) ∧
             (∀ j (hj : j < 2), limbsBounded 64 h.u2.x[j] ∧ limbsToNat 64 h.u2.x[j] < Pasta.p) ∧
             pubIO[1].eval env =
@@ -1710,10 +1624,8 @@ private theorem primaryAugmentedBody_triple (step : C)
       Std.WP.EStackEnd.mk := by
   have hHash := (vesta_ivcStateHashCompact_relocVerified (stateArity := arity) (ioArity := 2)
     (H := PrimaryAdvice arity UserH)).spec
-  have hNifs := cycleNovaNIFSVerifyCheckedCompact_augSpec (by omega) Vesta.poseidonT3Params
-    Vesta.b 64 66 pLimbsVesta 255 128 (by omega) vesta_two_pow_64_le limbsBounded_pLimbsVesta
-    (vesta_cycleNovaNIFSVerifyCheckedCompact_relocVerified (arity := 2)
-      (H := PrimaryAdvice arity UserH))
+  have hNifs := (vesta_cycleNovaNIFSVerifyCheckedCompact_relocVerified (arity := 2)
+    (H := PrimaryAdvice arity UserH)).spec
   have hStep := stepSynthesize_augSpec step stepSpec (fun env => pubIO[0].eval env)
   unfold primaryAugmentedBody
   vcgen [allocVec_spec, allocCycleRelaxed_spec, allocCycleR1CS_spec, allocCurvePoint_spec,
@@ -1765,7 +1677,14 @@ private theorem primaryAugmentedBody_triple (step : C)
     rename_i h env hPre _ _ _ _ hU2 hu2 hcommT2 _ _ _ _ _ _
     simp only [cycleNovaNIFSVerifyCheckedSpec, evalShape_cycleNovaNIFSInput,
       limbsToNat_pLimbsVesta, hU2, hu2, hcommT2]
-    exact ⟨hPre.2.2.1, hPre.2.2.2.2.1, hPre.2.2.2.2.2.1, hPre.2.2.2.1⟩
+    have hmin : min (FieldModel.modulus VestaFp) Pasta.p = Pasta.p := by
+      change min Pasta.q Pasta.p = Pasta.p; decide
+    have hu : FieldModel.toNat h.U2.u < min (FieldModel.modulus VestaFp) Pasta.p - 2 ^ 128 := by
+      change h.U2.u.toNat < min (FieldModel.modulus VestaFp) Pasta.p - 2 ^ 128
+      rw [hmin]; have := hPre.2.2.2.2.1; omega
+    exact ⟨trivial, ⟨hPre.2.2.1.1, hPre.2.2.1.2.1⟩,
+      fun j hj => ⟨hPre.2.2.1.2.2 j hj, hPre.2.2.2.1 j hj⟩, hu,
+      hPre.2.2.2.2.2.1, hPre.2.2.2.2.2.2.1⟩
   case vc10.sound =>
     rename_i _ _ _ _ _ _ _ _ _ _ _ hisBase _ _ _ _
     rw [hisBase]; exact IsBool.ite _
@@ -1778,7 +1697,7 @@ private theorem primaryAugmentedBody_triple (step : C)
     exact hStepSound _ env _ hpre hc
   case vc11.complete =>
     rename_i h env hPre _ _ _ hzi _ _ _ _ _ _ _ _ _ _ _
-    exact ⟨hzi, hPre.2.2.2.2.2.2.2⟩
+    exact ⟨hzi, hPre.2.2.2.2.2.2.2.2⟩
   case vc11.causal.false =>
     rename_i hPre _ _ _ hzi _ _ _ _ _ _ _ _ _ _ _
     exact ⟨rfl, hPre.2.1 _ _ fun j hj => (hzi j hj).2.mono (by omega)⟩
@@ -1787,7 +1706,7 @@ private theorem primaryAugmentedBody_triple (step : C)
     simp only [cycleNovaNIFSVerifyCheckedSpec, evalShape_cycleNovaNIFSInput,
       hpp, hU2, hu2, hcommT2] at hFold
     have hU2FoldedEq : evalShape (In := CycleRelaxedR1CSInstance 2 4) env U2Folded =
-        primaryNIFSFold h.ppDigest h.U2 h.u2 h.commT2 := hFold.2.2.1
+        primaryNIFSFold h.ppDigest h.U2 h.u2 h.commT2 := hFold.2.2.2.2.2.1
     have hU2NextEq : evalShape (In := CycleRelaxedR1CSInstance 2 4) env U2Next =
         primaryNextU2 h.ppDigest h.i h.U2 h.u2 h.commT2 := by
       rw [hSelU2Res, hisBase, hi, evalShape_defaultCycleRelaxedInstanceLin, hU2FoldedEq]
@@ -1814,7 +1733,7 @@ private theorem primaryAugmentedBody_triple (step : C)
         if h.i = 0 then (0 : VestaFp) else ((limbsToNat 64 h.u2.x[1] : Nat) : VestaFp) := by
       rw [hSecOut, hisBase, hi, Lin.eval_zero, limbsToField_eval, hu2x1]
       by_cases hi0 : h.i = 0 <;> simp [hi0]
-    have hPub1 := hPre.2.2.2.2.2.2.1
+    have hPub1 := hPre.2.2.2.2.2.2.2.1
     rw [hSecOutEq]; exact hPub1
   case vc16.sound =>
     rename_i env _ _ _ _ _ _ _ _ _ _ hisBase hziBase hhIn hu2x0Rec hNifsRes hSelU2Res hzNext hhOut hPub0 hSecOut hPub1
@@ -1837,11 +1756,11 @@ theorem primaryAugmentedBody_complete_exact {step : C}
     (hadv : exactPrimaryAdvice step h zNext (evalShape (In := Vec 2) env pubIO))
     (hh : Honest h env n ((primaryAugmentedBody step pubIO).ops n)) :
     ConstraintsHold env ((primaryAugmentedBody step pubIO).ops n) := by
-  obtain ⟨hBase, hRec, hU2Run, hU2Lt, hu2OnC, hu2Canon, hExact, hPub0Eq, hPub1Eq⟩ := hadv
+  obtain ⟨hBase, hRec, hU2Run, hU2Lt, hU2ULt, hu2OnC, hu2Canon, hExact, hPub0Eq, hPub1Eq⟩ := hadv
   simp only [evalShape_vec, Vector.getElem_map] at hPub0Eq hPub1Eq
   have hwp := (primaryAugmentedBody_triple step
       ⟨fun _ => True, fun _ _ => True, fun _ _ => True⟩ pubIO).le_wp (.complete h env) n
-    ⟨hBase, hRec, hU2Run, hU2Lt, hu2OnC, hu2Canon, hPub1Eq, fun m zi hzi hhStep => by
+    ⟨hBase, hRec, hU2Run, hU2Lt, hU2ULt, hu2OnC, hu2Canon, hPub1Eq, fun m zi hzi hhStep => by
       obtain ⟨hcStep, hzNextEq⟩ := hExact PrimaryAdvice.userAdvice m h env zi rfl hzi hhStep
       exact ⟨hcStep, hzNextEq.symm ▸ hPub0Eq⟩⟩
   rw [wp_circuit_eq] at hwp
@@ -1852,10 +1771,10 @@ theorem primaryAugmentedBody_complete {step : C}
     (hStep : LawfulStepCircuit step stepSpec) :
     (primaryAugmentedSpec stepSpec).Complete (primaryAugmentedBody step) := by
   intro n h env pubIO _ _ hadv hh
-  obtain ⟨hBase, hRec, hU2Run, hU2Lt, hu2OnC, hu2Canon, hStepPre, hStepAdv, hPub0Eq, hPub1Eq⟩ := hadv
+  obtain ⟨hBase, hRec, hU2Run, hU2Lt, hU2ULt, hu2OnC, hu2Canon, hStepPre, hStepAdv, hPub0Eq, hPub1Eq⟩ := hadv
   simp only [evalShape_vec, Vector.getElem_map] at hPub0Eq hPub1Eq
   have hwp := (primaryAugmentedBody_triple step stepSpec pubIO).le_wp (.complete h env) n
-    ⟨hBase, hRec, hU2Run, hU2Lt, hu2OnC, hu2Canon, hPub1Eq, fun m zi hzi hhStep => by
+    ⟨hBase, hRec, hU2Run, hU2Lt, hU2ULt, hu2OnC, hu2Canon, hPub1Eq, fun m zi hzi hhStep => by
       have hpre' : (stepSpec.mapAdvice (PrimaryAdvice.userAdvice (arity := arity))).pre
           (evalShape (In := Vec arity) env zi) := by simp only [Spec.mapAdvice_pre, hzi]; exact hStepPre
       have hadv' : (stepSpec.mapAdvice (PrimaryAdvice.userAdvice (arity := arity))).advice h
@@ -1908,11 +1827,11 @@ theorem primaryAugmentedProp_of_advice {step : C}
   have hh : Honest h env 0 ops := (honest_iff_stepsHonest h env 0 ops).mpr hsteps
   have heval : evalShape (In := Vec 2) env wires = pubIO :=
     LawfulPubShape.evalShape_pubWires_encodePub (T := Vec 2) pubIO aux
-  have ⟨hBase, hRec, hU2Run, hU2Lt, hu2OnC, hu2Canon, hStepPre, hStepAdv, hPub0Eq, hPub1Eq⟩ := hadv
+  have ⟨hBase, hRec, hU2Run, hU2Lt, hU2ULt, hu2OnC, hu2Canon, hStepPre, hStepAdv, hPub0Eq, hPub1Eq⟩ := hadv
   simp only [← heval] at hPub0Eq hPub1Eq
   simp only [evalShape_vec, Vector.getElem_map] at hPub0Eq hPub1Eq
   have hwp := (primaryAugmentedBody_triple step stepSpec wires).le_wp (.complete h env) 0
-    ⟨hBase, hRec, hU2Run, hU2Lt, hu2OnC, hu2Canon, hPub1Eq, fun m zi hzi hhStep => by
+    ⟨hBase, hRec, hU2Run, hU2Lt, hU2ULt, hu2OnC, hu2Canon, hPub1Eq, fun m zi hzi hhStep => by
       have hpre' : (stepSpec.mapAdvice (PrimaryAdvice.userAdvice (arity := arity))).pre
           (evalShape (In := Vec arity) env zi) := by simp only [Spec.mapAdvice_pre, hzi]; exact hStepPre
       have hadv' : (stepSpec.mapAdvice (PrimaryAdvice.userAdvice (arity := arity))).advice h
@@ -2036,6 +1955,10 @@ theorem primaryAugmentedAdvice_mkBase {stepSpec : Spec VestaFp UserH (Vec arity)
     fun j hj => by
       simp only [PrimaryAdvice.mkBase]
       rw [limbsToNat_defaultCycleRelaxedInstance]; decide,
+    by
+      simp only [PrimaryAdvice.mkBase, defaultCycleRelaxedInstance]
+      change FieldModel.toNat (0 : VestaFp) + 2 ^ 128 < Pasta.p
+      rw [FieldModel.toNat_zero]; decide,
     ⟨onCurve_inf Vesta.b, onCurve_inf Vesta.b⟩,
     fun j hj => by
       simp only [PrimaryAdvice.mkBase, defaultCycleR1CSInstance, Vector.getElem_replicate]
@@ -2059,6 +1982,10 @@ theorem exactPrimaryAdvice_mkBase {step : C}
     fun j hj => by
       simp only [PrimaryAdvice.mkBase]
       rw [limbsToNat_defaultCycleRelaxedInstance]; decide,
+    by
+      simp only [PrimaryAdvice.mkBase, defaultCycleRelaxedInstance]
+      change FieldModel.toNat (0 : VestaFp) + 2 ^ 128 < Pasta.p
+      rw [FieldModel.toNat_zero]; decide,
     ⟨onCurve_inf Vesta.b, onCurve_inf Vesta.b⟩,
     fun j hj => by
       simp only [PrimaryAdvice.mkBase, defaultCycleR1CSInstance, Vector.getElem_replicate]

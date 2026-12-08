@@ -254,6 +254,16 @@ structure ValidNovaCompressionGenerators {arity : Nat} {UserH : Type}
   uPallas : Pallas.IPA.deriveU?.isSome = true
   uVesta : Vesta.IPA.deriveU?.isSome = true
 
+/-- Extended generator-validity and Pasta prime-order group-cardinality bundle for zero-knowledge
+`CompressedSNARK` (`D90`): adds non-triviality of both Pedersen blinding generators (`h ≠ .inf`)
+and the Hasse/Schoof Pasta curve cardinalities (`#E_Pallas(𝔽_p) = q` and `#E_Vesta(𝔽_q) = p`). -/
+structure ValidNovaZKGenerators {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) : Prop extends ValidNovaCompressionGenerators pp where
+  blindPrimary : pp.ckPrimary.h ≠ BellaNova.Pallas.Affine.inf
+  blindSecondary : pp.ckSecondary.h ≠ BellaNova.Vesta.Affine.inf
+  cardPrimary : Nat.card Pallas.PallasCurve = Pasta.q
+  cardSecondary : Nat.card Vesta.VestaCurve = Pasta.p
+
 namespace RecursiveSNARK
 
 /-- Base-step (`0 → 1`) completeness of `RecursiveSNARK.init` instantiated directly from concrete
@@ -461,6 +471,35 @@ theorem proveSteps_complete_exact_of_generators {C : Type u} {arity : Nat} {User
     (Pallas.mkPedersenHomomorphic pp.ckPrimary hv.ckPrimary_packed hGens1 hH1 hUS1 hOrd1)
     (Vesta.mkPedersenHomomorphic pp.ckSecondary hv.ckSecondary_packed hGens2 hH2 hUS2 hOrd2)
     traj advs blinds extraSteps hPre hExact hNoWrap
+
+/-- Incremental recursive-step completeness from any accepted `RecursiveSNARK` under
+`ValidNovaGenerators pp` (`S5` / `Finding 12`). -/
+theorem step_complete_of_verify_exact_of_generators {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (hGen : ValidNovaGenerators pp)
+    {z0 zi zNext : Vector VestaFp arity} {k : Nat} {snark : RecursiveSNARK arity}
+    (hver : verify pp snark k z0 = .ok zi)
+    (hNoWrap1 : snark.rU1.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (hNoWrap2 : snark.rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (hNoWrapNext : (k + 1) * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (userAdvice : UserH) (hPre : stepSpec.pre zi)
+    (hExact : ExactHonestStep step userAdvice zi zNext)
+    (blinding : BlindingSchedule := {}) :
+    ∃ snark' : RecursiveSNARK arity,
+      RecursiveSNARK.step pp snark userAdvice blinding = .ok snark' ∧
+      snark'.zi = zNext ∧
+      verify pp snark' (k + 1) z0 = .ok zNext ∧
+      verifyChecked pp snark' (k + 1) z0 = .ok zNext := by
+  have hv := (PublicParams.isValid_iff pp).mp hComp.valid
+  exact step_complete_of_verify_exact hComp hStep
+    (Pallas.mkPedersenHomomorphic pp.ckPrimary hv.ckPrimary_packed
+      hGen.gensPrimary hGen.hPrimary hGen.usizePrimary hGen.orderPrimary)
+    (Vesta.mkPedersenHomomorphic pp.ckSecondary hv.ckSecondary_packed
+      hGen.gensSecondary hGen.hSecondary hGen.usizeSecondary hGen.orderSecondary)
+    hver hNoWrap1 hNoWrap2 hNoWrapNext userAdvice hPre hExact blinding
 
 end RecursiveSNARK
 

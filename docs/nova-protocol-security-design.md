@@ -1,6 +1,6 @@
 # Nova Protocol Cryptographic Security Verification (`I`)
 
-This document is the authoritative specification and wave-ordered implementation blueprint for proving the full cryptographic protocol properties—**completeness**, **knowledge soundness** (interactive & Random Oracle Model), and **zero-knowledge** (HVZK & programmable-ROM simulation)—of `BellaNova`'s cycle-of-curves Nova `RecursiveSNARK` (IVC) and Spartan/IPA `CompressedSNARK`, connected directly to the executable runtime implementation in `BellaNova/Nova/*` via [`Verified-zkEVM/VCVio`](https://github.com/Verified-zkEVM/VCVio) (`D17` in [decisions.md](decisions.md), proposals `P1`–`P4` in [open-questions.md](open-questions.md)).
+This document is the authoritative specification and wave-ordered implementation blueprint for proving the full cryptographic protocol properties—**completeness**, **knowledge soundness** (interactive & Random Oracle Model), and **zero-knowledge** (HVZK & programmable-ROM simulation)—of `BellaNova`'s cycle-of-curves Nova `RecursiveSNARK` (IVC) and Spartan/IPA `CompressedSNARK`, connected directly to the executable runtime implementation in `BellaNova/Nova/*` via [`Verified-zkEVM/VCVio`](https://github.com/Verified-zkEVM/VCVio) (`D17`–`D22` in [decisions.md](decisions.md)).
 
 ---
 
@@ -19,7 +19,7 @@ This document is the authoritative specification and wave-ordered implementation
    - 2-challenge linear and 3-challenge quadratic Vandermonde commitment/witness extraction (`pedersen_extract_two_challenges`, `pedersen_extract_three_challenges_rnifs`, `quad_zero_of_three_roots` in `BellaNovaProofs/Nova/{CommitmentModel,RelaxedNIFS}.lean`).
    - Sumcheck round-consistency lemmas and MSB-first `MLE` / `EqPoly` / split-`Z` identities (`BellaNovaProofs/Nova/{MLE,Sumcheck}.lean`).
    - Bijective one-time-pad witness masking `otpMaskMap_bijective` for `RelaxedNIFS` (`BellaNovaProofs/Nova/RelaxedNIFS.lean`).
-   - Constructive backward $N$-step IVC unwinding (`RecursiveSNARK.verify_sound`, `unwindIVCPadded_sound`, `CompressedSNARK.verify_sound`) parameterized by deterministic extractor records (`NIFSExtractor`, `CompressedNIFSExtractor`, `RelaxedR1CSSNARKExtractor`).
+   - Constructive backward $N$-step IVC unwinding (`RecursiveSNARK.verify_sound`, `unwindIVCPadded_sound`, `CompressedSNARK.verify_sound`) parameterized by deterministic extractor records (`NIFSExtractor`, `CompressedNIFSExtractor`, `RelaxedR1CSSNARKExtractor`; the two NIFS records are idealisations that are not shown to be inhabited, so these are conditional shape lemmas; the probabilistic layer uses the candidate-extractor form `unwindIVCPadded_oracle_preTrace` / `unwindIVCPadded_oracle_trace_sound` over `NIFSOpeningOracle` and an explicit `AugmentedDecoder` instead).
 
 ### 1.2 What Milestone `I` Adds (Cryptographic Protocol Layer)
 
@@ -33,7 +33,7 @@ Milestone `I` replaces those deterministic extractor assumptions with machine-ch
 
 ### 1.3 Fixed Invariants
 
-1. **Zero Runtime Changes or Dependencies (`D1`, `D15`)**: `BellaNova/` (`./lakefile.toml`) remains 100% Mathlib-free and external-dependency-free. `VCVio` lives exclusively in `proofs/lakefile.toml` (`bellanovaProofs`).
+1. **Zero External Runtime Dependencies (`D1`, `D15`)**: `BellaNova/` (`./lakefile.toml`) remains 100% Mathlib-free and external-dependency-free (with monomorphic hot loops; the only runtime update for `D22` was adding in-circuit running-instance curve/canonical-limb/strict-`u` checks in `BellaNova/Gadgets/NovaFold.lean` so backward IVC unwinding requires zero external running-instance validity side-conditions). `VCVio` lives exclusively in `proofs/lakefile.toml` (`bellanovaProofs`).
 2. **Standard Lean Axioms Only (`D16`)**: Every public theorem in `BellaNovaProofs` must satisfy `#print axioms` $\subseteq$ `[propext, Classical.choice, Quot.sound]` (zero `sorry`, `admit`, `native_decide`, `bv_decide`, or custom `axiom`s; zero `maxHeartbeats` / `maxRecDepth` overrides).
 3. **Lean `module` & `--wfail` Hygiene**: Every new file in `proofs/BellaNovaProofs/Nova/Protocol/` uses `module` and compiles cleanly under `lake build --wfail`.
 4. **Application-Agnostic Library Boundary**: Zero references to downstream consumers (`StepCircuit` applications) anywhere in `BellaNova/`, `BellaNovaTests/`, or `proofs/BellaNovaProofs/`.
@@ -73,12 +73,12 @@ Milestone `I` replaces those deterministic extractor assumptions with machine-ch
 
 All interactive reductions are parameterized polymorphically over `[LawfulCommitmentCurve F Comm Jac CK StdInst RelInst G]` before specializing to `Pallas` (`VestaFp` scalars) and `Vesta` (`PallasFp` scalars).
 
-### 3.1 Single-Step `NIFS` (`2`-Special Soundness)
+### 3.1 Single-Step `NIFS` (`3`-Special Soundness)
 
 - **Challenge space**: $C_{\text{NIFS}} := \text{Fin}(2^{128})$ embedded into `F` (`nifsChallBits = 128`, $2^{128} < \min(p, q)$).
 - **2-transcript extraction**: Given commitment key `ck` (`LawfulCommitmentKey`), statement `(U_1, u_2)`, prover message `commT`, and two accepting folded witnesses `(W'_0, W'_1)` at distinct challenges $r_0 \neq r_1 \in C_{\text{NIFS}}$:
   1. Apply `pedersen_extract_two_challenges` (`CommitmentModel.lean`) to `commW' = commW_1 + r commW_2` and `commE' = commE_1 + r commT` to extract candidate openings `(W_1, r_{W1})` for `commW_1`, `(W_2, r_{W2})` for `commW_2`, `(E_1, r_{E1})` for `commE_1`, and `(T, r_T)` for `commT`.
-  2. By `row_fold_relaxed_quadratic_identity`, each constraint residual $P_i(r) := (Az(r))_i (Bz(r))_i - (u_1 + r)(Cz(r))_i - (E_1 + r T)_i$ is a quadratic polynomial in $r$ whose $r^2$ coefficient is $(Az_2)_i (Bz_2)_i - (Cz_2)_i$. Wait—note carefully why standard Nova `NIFS` needs **either** `u_2 = 1` standard R1CS checked across **3 challenges** $(r_0, r_1, r_2)$!!
+  2. By `row_fold_relaxed_quadratic_identity`, each constraint residual $P_i(r) := (Az(r))_i (Bz(r))_i - (u_1 + r)(Cz(r))_i - (E_1 + r T)_i$ is a quadratic polynomial in $r$ whose $r^2$ coefficient is $(Az_2)_i (Bz_2)_i - (Cz_2)_i$. Because the residual has degree `2` in $r$, extraction needs accepting transcripts at **3 distinct challenges** $(r_0, r_1, r_2)$ (the fresh instance is standard R1CS, `u_2 = 1`, with no error term of its own), not `2`.
      > [!IMPORTANT]
      > **3-Challenge Degree-2 Check in `NIFS` (`KSpeciallySoundAt` with $k = 3$)**:
      > Although `commW' = commW_1 + r commW_2` and `commE' = commE_1 + r commT` are *linear* in $r$ (so 2 challenges extract openings for `commW_1, commW_2, commE_1, commT`), the folded R1CS equation $(A(z_1 + r z_2)) \circ (B(z_1 + r z_2)) - (u_1 + r) C(z_1 + r z_2) - (E_1 + r T) = 0$ is **degree 2** in $r$ (`a + r b + r^2 c = 0`, where $c_i = (Az_2)_i (Bz_2)_i - (Cz_2)_i$)! Vanishing at **3 distinct challenges** $r_0, r_1, r_2$ is required for `quad_zero_of_three_roots` (`CommitmentModel.lean` line 340) to conclude $a = b = c = 0$ (unless a third transcript disagrees with the 2-challenge linear opening, which immediately yields a non-trivial `DiscreteLogRelation.RelationWitness` via `RelationWitness.ofCollision`!).
@@ -100,65 +100,64 @@ Using `Rewinding.thresholdFinder` (`VCVio/CryptoFoundations/Rewinding/ThresholdS
 - **Tree threshold error** (`Rewinding.thresholdError_le_sum`):
   $$\varepsilon_{\text{IPA}}(k) \le \frac{1}{|F| - 1} + \frac{4 k}{|F| - 1} + \frac{1}{|F|} = \frac{4 k + 1}{|F| - 1} + \frac{1}{|F|}.$$
 
-### 3.3 3-Stage Split-`Z` Spartan (`RoundByRound` + `SchwartzZippel`)
+### 3.3 Full 4-Stage Split-`Z` Spartan + ZK-IPA (`spartanStage4DoubleCheck`)
 
-Given an IPA extractor opening $C = \text{commW}^* + \alpha \cdot \text{commE}^*$ at $r_u \in F^k$ to vector $a_{\alpha}$ with $\widetilde{a}_{\alpha}(r_u) = w_u + \alpha e_u$:
-1. **Commitment batching (`α ∈ F`, 2-transcript / RBR error $1/|F|$)**: extracts padded openings $(W^*_{\text{pad}}, r_W^*)$ of `commW*` and $(E^*_{\text{pad}}, r_E^*)$ of `commE*` (or a `RelationWitness` on `(G[0..K), H)`) such that $w_u = \widetilde{W^*_{\text{pad}}}(r_u)$ and $e_u = \widetilde{E^*_{\text{pad}}}(r_u)$.
-2. **Stage 3 batch sumcheck ($k$ deg-2 rounds + `β ∈ F`)**: `Polynomial.card_roots'` bounds per-round soundness error by $2/|F|$ ($2k/|F|$ total), establishing $v_W + \beta v_E = \widetilde{W^*_{\text{pad}}}(\hat{r}_W) + \beta \widetilde{E^*_{\text{pad}}}(\hat{r}_E) = \widetilde{W^*}(r'_y) + \beta \widetilde{E^*}(r_x)$; `β ∈ F` separates $v_W = \widetilde{W^*}(r'_y)$ and $v_E = \widetilde{E^*}(r_x)$ with error $1/|F|$.
-3. **Stage 2 inner sumcheck ($s_y = s_w + 1$ deg-2 rounds + `r_in ∈ F`)**: $s_y$ deg-2 rounds give error $2 s_y / |F|$, establishing $v_A + r_{\text{in}} v_B + r_{\text{in}}^2 v_C = \widetilde{Az^*}(r_x) + r_{\text{in}} \widetilde{Bz^*}(r_x) + r_{\text{in}}^2 \widetilde{Cz^*}(r_x)$; `r_in ∈ F` (degree 2) separates $(v_A, v_B, v_C)$ with error $2/|F|$.
-4. **Stage 1 outer sumcheck ($s_x$ deg-3 rounds + `outer_tau ∈ F^{s_x}`)**: $s_x$ deg-3 rounds give error $3 s_x / |F|$, establishing $\sum_{x \in \{0,1\}^{s_x}} \widetilde{\text{eq}}(\tau, x) \cdot \Delta_x = 0$ where $\Delta_x := (Az^*)_x (Bz^*)_x - u^* (Cz^*)_x - E^*_x$. Viewed as a multilinear polynomial in $\tau \in F^{s_x}$ of total degree $\le s_x$, if $\Delta \neq 0$, `prEvent_eval_eq_zero_univ_le_div` (`SchwartzZippel.lean`) bounds $\Pr_\tau[\sum_x \widetilde{\text{eq}}(\tau, x) \Delta_x = 0] \le s_x / |F|$. Hence $\Delta_x = 0$ for all $x < \text{numCons}$, establishing `isSatRelaxedPadded shape ck U* W*`!
-
----
-
-## 4. Zero-Knowledge Specification & Simulation (`I2`–`I3`, `P2`)
-
-Zero-knowledge targets `CompressedSNARK` (`D12`; uncompressed `RecursiveSNARK` carries clear witnesses by design) across two composable layers:
-
-### 4.1 Layer A — Compression-Layer Perfect HVZK & Programmable-ROM ZK
-
-Conditioned on any valid IVC header `(rU1, rU2, l_u2, zi, ri1, ri2)` and non-zero challenges (`w, u_j, ρ ∈ Fˣ`), assuming non-trivial blinding generators (`ckPrimary.h ≠ .inf`, `ckSecondary.h ≠ .inf` on prime-order Pasta curves, so `r ↦ r • H` is bijective on the prime-order subgroup):
-
-1. **Standalone ZK-IPA `PerfectHVZK` (`ζ_zk = 0`)**:
-   - Simulator $\mathcal{S}_{\text{IPA}}(C, r_u, v_u, w, \vec{u}, c)$ samples independent uniform curve elements $L_j, R_j$ (via $r_{L,j}, r_{R,j} \leftarrow \$^t F$ on $H$), samples $z_1, z_2 \leftarrow \$^t F$, and sets $R_{\text{schnorr}} := z_1 (G_{\text{final}} + b_0 w U_{\text{ipa}}) + z_2 H - c P_{\text{final}}$.
-   - Proved equal in distribution (`=ᵈ`) to the honest `IPACore.proveWith` transcript via `VCVio`'s relational `RelTriple` (`by_equiv`) + `SampleableType.map_uniformSample_evalDistEq_of_bijective`.
-2. **`RelaxedNIFS` + `Spartan` Witness-Masking Simulation**:
-   - In `RelaxedNIFS`, `U_rand` has perfectly hidden `commW_rand, commE_rand` (`VectorPedersen.perfectlyHiding` via `rW_rand, rE_rand`), `commT` is perfectly hidden via `rT`, and for every $\rho \in F^\times$, `otpMaskMap_bijective` (`BellaNovaProofs/Nova/RelaxedNIFS.lean`) maps uniform `(W_rand, u_rand, x_rand, rW_rand, rT)` bijectively onto a uniform `(W*, u*, x*, rW*, rE*)` satisfying `SatRelaxedConstraints`!
-   - Consequently, the entire `(U*, W*)` pair fed into `SpartanCore.proveWith` is **identically distributed** to a freshly sampled `sampleRandomSatisfyingRelaxed` pair—independent of the secret witness `(W_1, r_{W1}, r_{E1})`! Simulator $\mathcal{S}_{\text{Comp}}$ simply samples `(U*, W*)` via `sampleRandomSatisfyingRelaxed`, back-solves $U_{\text{rand}} := \rho^{-1}(U^* - U_1)$ and $\text{commT}$ at programmed challenge $\rho \in F^\times$, and runs honest `Spartan` + `IPA` on the simulated `(U*, W*)`!
-
-### 4.2 Layer B — End-to-End IVC Cycle-Boundary Hiding
-
-When an `N`-cycle IVC run uses independent uniform `BlindingSchedule`s per cycle (`rW1, rT1, rW2, rT2, rNext1, rNext2`, matching `CompressedSNARK.proveIO` / `BlindingSchedule.sampleIO`):
-- Every commitment in `(rU1, rU2, l_u2, nifsU2.commT)` is blinded by a fresh uniform scalar (`VectorPedersen.perfectlyHiding`), making all curve points in the `CompressedSNARK` header statistically independent of the underlying step witnesses and intermediate states $z_1, \dots, z_{N-1}$.
-- Under a random-oracle / PRF assumption on the last- lane `r_i`-salted `ivcStateHashCompact` Poseidon sponge (`BellaNova/Nova/AugmentedGadgets.lean`), `(l_u2.x[0], l_u2.x[1])` and `(ri1, ri2)` are computationally/statistically indistinguishable from random 250-bit digests paired with uniform salts, yielding a full witness-and-intermediate-state simulator $\mathcal{S}_{\text{IVC}}(\text{pp}, N, z_0, z_N)$.
+To avoid any quantifier reversal between Stage 4 commitment extraction and Stages 1–3 Sumcheck challenges, `spartan_full_interactive_knowledge_soundness` composes Stages 1–3 Sumcheck interaction with Stage-4 `(alpha, w, us, c)` threshold rewinding (`(2, 2, 5^k, 2)` tree, `8 · 5^k` expected calls) and the computable 2-run unsat commitment-collision guard `spartanStage4DoubleCheck` (`VCVio.Algorithms.FirstSuccess.run`, total expected calls `≤ 16 · 5^k`, interactive error `(4 s_x + 2 s_y + 2 k + 5) / |F| + ε_IPA`):
+1. **Stage-4 extraction (`α ∈ F` + `(2, 5^k, 2)` IPA)**: extracts padded openings $(W^*_{\text{pad}}, r_W^*)$ of `commW*` and $(E^*_{\text{pad}}, r_E^*)$ of `commE*` (or a `DiscreteLogRelation` on `ipaBasis`) with $w_u = \widetilde{W^*_{\text{pad}}}(r_u)$ and $e_u = \widetilde{E^*_{\text{pad}}}(r_u)$.
+2. **2-run unsat collision guard (`spartanStage4DoubleCheck`)**: if the extracted `W_1` satisfies `isSatRelaxedConstraints`, returns `.inl W_1` immediately; otherwise runs `FirstSuccess.run` (`budget = |F| - 1`, exhaustion error $s(1-s)^{|F|-1} \le 1/|F|$) to obtain a second opening `W_2` and outputs `pedersenOpeningDiff` if $(W_1, r_{W1}) \neq (W_2, r_{W2})$ or $(E_1, r_{E1}) \neq (E_2, r_{E2})$.
+3. **Stages 1–3 Sumcheck + `SchwartzZippel`**: conditioned on a unique bound commitment opening $(W^*, E^*)$ violating `SatRelaxedAt`, `spartan_stages123_rbr_schwartzZippel_soundness` bounds acceptance across `(outer_tau, rX, inner_r, rY, batch_beta, rU)` by `(4 s_x + 2 s_y + 2 k + 3) / |F|`.
 
 ---
 
-## 5. Transcript Framing Injectivity & ROM Fiat–Shamir Lift (`I3`, `P3`)
+## 4. Zero-Knowledge Specification & Simulation (`I2`–`I3`, `D19`)
 
-To bridge `BellaNova/Nova/Transcript.lean` (`ByteTranscript`) and `BellaNova/Gadgets/Transcript.lean` (SAFE Poseidon) to `VCVio`'s `randomOracle` without modifying runtime code:
+Zero-knowledge targets `CompressedSNARK` (`D12`; uncompressed `RecursiveSNARK` carries clear witnesses by design) under `ValidNovaZKGenerators pp` (`ck.h ≠ .inf` plus prime-order Pasta curve cardinalities `#E_Pallas = q`, `#E_Vesta = p`) across two composable layers against 2-stage adaptive `(adv₁, adv₂)` ROM distinguishers:
 
-1. **Canonical Prefix-Free Byte Framing (`TranscriptROM.lean`)**:
-   - Prove `ByteTranscript` absorption transcripts form a prefix-free, uniquely decodable stream:
-     - Distinct tag bytes: `0x00` (`init`), `0x01` (`U64`), `0x02` (`VestaFp`), `0x03` (`PallasFp`), `0x04` (`Pallas.Affine`), `0x05` (`Vesta.Affine`), `0x10 | elemTag` (`Array`), `0xFE` (`ratchet`).
-     - Length-prefixed labels (`label.utf8ByteSize : UInt64 LE` when $< 2^{64}$) and array counts (`arr.size : UInt64 LE` when $< 2^{64}$), canonical 32B LE `toLimbs4` scalars (`toLimbs4` injective by `PastaField`), and canonical 65B affine points (`isInf` flag + `(0, 0)` or `(x, y)`).
-     - Disjoint SHA-256 domain prefixes (`"bellanova/nova/compressed_snark/v1"`, `"bellanova/nova/tr_ratchet/v1"`, `"bellanova/nova/tr_expand/v01"`, `"bellanova/nova/seeded_rng/v1"`, `"bellanova/nova/rng_expand/v1"`) and Primary/Secondary fork separation (`absorbU64 "curve_branch" 0` vs. `1`).
-2. **Rejection-Sampling Statistical Distance (`sampleFromBase`)**:
-   - Under uniform 256-bit oracle outputs masked to 255 bits (`bytesTo255BitLimbs4`), each attempt lands in $[0, \text{modulus})$ (or $[1, \text{modulus})$) with probability $p_{\text{acc}} \ge (\min(p, q) - 1) / 2^{255} > 0.5$, conditioned on which the accepted output is **exact uniform** (`$ᵗ F` or `$ᵗ Fˣ`).
-   - Across `transcriptSqueezeMaxAttempts = 1024` counter steps, total variation distance between `sampleFromBase` and `$ᵗ F` (or `$ᵗ Fˣ`) is $(1 - p_{\text{acc}})^{1024} < 2^{-1024}$.
-3. **ROM Fiat–Shamir Compilation**:
-   - Instantiate SHA-256 block finalization (`Sha256.finalize` on distinct framed transcript histories) with `VCVio`'s caching `randomOracle`, lifting the interactive RBR (`Spartan`) and special-sound (`RelaxedNIFS`, `IPA`, 1-step `NIFS`) reductions to $Q$-query non-interactive `KnowledgeProver` bounds (`Q · ε_round` for RBR / state-restoration rounds and Forking / replay bounds for rewinding rounds), and programming the random oracle on fresh squeeze queries for non-interactive ZK.
+### 4.1 Layer A — Compression-Layer Perfect HVZK & 2-Stage Programmable-ROM ZK
+
+Conditioned on any valid IVC instance header `(rU1, rU2, l_u2, zi, ri1, ri2)` (**without** `nifsU2` or witnesses) and non-zero challenges (`w, u_j, ρ ∈ Fˣ`):
+
+1. **Standalone `NIFS` & ZK-IPA `PerfectHVZK` (`ζ_zk = 0`)**:
+   - `nifs_interactive_perfectHVZK` proves fresh blinders `(rW, rT)` make `(u_2.commW, commT)` identically distributed (`=ᵈ`) to witness-free empty-vector commitments.
+   - Simulator $\mathcal{S}_{\text{IPA}}(C, r_u, v_u, w, \vec{u}, c)$ (`simIPAInteractive`) samples independent uniform curve elements $L_j, R_j$ (via $r_{L,j}, r_{R,j} \leftarrow \$^t F$ on $H$), samples $z_1, z_2 \leftarrow \$^t F$, and sets $R_{\text{schnorr}} := z_1 (G_{\text{final}} + b_0 w U_{\text{ipa}}) + z_2 H - c P_{\text{final}}$.
+2. **`RelaxedNIFS` + `Spartan` Witness-Masking & `simCompressedLayerA`**:
+   - Over `[LawfulRNIFSCurve]`, `relaxedNIFS_otp_perfectHVZK` and `relaxedNIFS_spartan_interactive_perfectHVZK` prove `0` statistical distance between honest compression-branch proving and witness-free `simCompressionBranchInteractive`.
+   - Programmable-ROM simulator `simCompressedLayerA` samples witness-free `nifsU2 := ⟨commitBlindedAffine ckSecondary #[] rTnifsSim⟩` and programs both compression branches onto the Stage-1 distinguisher's RO cache `preCache` within `layerAROMZKBound pp Q₁ Q₂ = Q₁ / Pasta.p + s · 2⁻¹⁰²⁴ + sha256BirthdayBound`.
+
+### 4.2 Layer B — End-to-End IVC Cycle-Boundary Hiding (`SaltedPrimaryHashAdversary`)
+
+When an `N`-cycle IVC run uses independent uniform `BlindingSchedule`s per cycle (`rW1, rT1, rW2, rT2, rNext1, rNext2`):
+- `ivcHeader_witness_perfectlyHiding` proves in the standard model (`0` hash/ROM assumptions) that all step advices are hidden with `0` statistical loss for all $N \ge 1$ and full header hiding holds with `0` loss at $N = 1$.
+- For $N \ge 2$, `layerBHashReduction` gives an explicit black-box per-cycle reduction from 2-stage `CompressedSNARK` distinguishers `(adv₁, adv₂)` to standalone `SaltedPrimaryHashAdversary` (`saltedPrimaryHashHidingAdvantage`), which `saltedPrimaryHash_poseidonROM_bound` bounds by $\le (Q_1 + Q_2) / q$ per cycle in `PrimaryHashROSpec`.
 
 ---
 
-## 6. End-to-End IVC & `CompressedSNARK` Composition (`I4`, `P1`)
+## 5. Transcript Framing Injectivity & Coupled ROM Fiat–Shamir Lift (`I3`, `D20`)
 
-In `BellaNovaProofs/Nova/Protocol/Composition.lean`, connect the protocol reductions directly to `BellaNovaProofs/Nova/{IVC,CompressedSNARK}.lean` (`LawfulStepCircuit`, `ValidNovaGenerators`, `ValidNovaCompressionGenerators`):
+To bridge `BellaNova/Nova/Transcript.lean` (`ByteTranscript`) and `BellaNova/Gadgets/Transcript.lean` (SAFE Poseidon) to `VCVio`'s `randomOracle`:
 
-1. **`CompressedSNARK` End-to-End ROM Knowledge Soundness**:
-   - **Regime A (Constant-depth IVC, $N = O(1)$)**: Unconditional reduction in the Random Oracle Model to `DiscreteLogRelation` / `DiffieHellman.dlogExperiment` on `(Pallas, Vesta)` and Poseidon `CollisionResistance` (`NovaIVCHashCollision`), with zero external extractor assumptions.
-   - **Regime B (Arbitrary polynomial steps, $N \ge 1$, Nova Theorem 4)**: Unconditional ROM + `DLR` discharge of the entire `CompressedSNARK` layer (`RelaxedR1CSSNARKExtractor` + final `Vesta.NIFS` fold) composed with `unwindIVCPadded_sound` under Nova's explicit multi-step NIFS knowledge-extractor hypothesis `CompressedNIFSExtractor pp` (capturing the standard non-black-box recursive hash boundary where black-box rewinding would scale as $3^N$).
-2. **`CompressedSNARK` End-to-End Zero-Knowledge**:
-   - Any `LawfulStepCircuit` trajectory proven via uniform `BlindingSchedule`s and `CompressRandomness` produces a `CompressedSNARK` whose distribution in the programmable ROM is indistinguishable from $\mathcal{S}(\text{pp}, N, z_0, z_N)$ (depending **only** on public parameters `pp`, step count `N`, initial state `z0`, and final state `zN`).
+1. **Canonical Prefix-Free Byte Framing & SAFE Sponge Injectivity**:
+   - `novaSha256DomainTags_prefixFree_disjoint` covers all 6 SHA-256 domain tags (including `ppDigestMatChunkTag`), and `byteTranscript_framed_stream_injective` proves exact absorption-history injectivity from arbitrary `SegmentHeader` initial states.
+   - `safe_novaIOPattern_tag_injective` proves strict `ioPatternTag` injectivity across Nova `[.absorb n, .squeeze 1]` patterns and `protocolDomainSeps`, and `safe_sponge_absorb_injective_or_capacityCollision` states multi-rate duplex sponge injectivity modulo a capacity-lane collision between two distinct permutation inputs occurring in the two absorb traces (`absorbPermInputs`).
+2. **Rejection-Sampling Statistical Distance & State-Preserving `SeededRNG`**:
+   - Across `transcriptSqueezeMaxAttempts = 1024` counter steps, total variation distance between `sampleFromBase` and `$ᵗ F` (or `$ᵗ Fˣ`) is $< (1 / 2)^{1024}$ (`squeezeTailBound`).
+   - `seededRNG_blindingSchedule_refinement` and `seededRNG_compressRandomness_refinement` preserve successor `SeededRNG` counter state (`toSeededRNG`) across multi-step IVC + compression sampling (`compressedSNARK_rom_distributional_complete`).
+3. **Coupled Group-Blind ROM Extraction (`evalSeededRerunSpec` + `runROMExtractionExperiment`)**:
+   - `withVerifierForkQueries` logs verifier challenge queries inside `progFull`, and `evalSeededRerunSpec` maps them to pure `Nat` birth slots (`RerunView Ans Proj := Option (Proj × List Nat) × List Ans`) so `GroupBlindROMRewinder` forks multi-round trees in $O((Q + 1) \cdot 5^k)$ calls without ever seeing group elements.
+   - `runROMExtractionExperiment` executes one designated reference run first and couples extracted witnesses directly to that reference execution under predicate-targeted `IsROQueryBound` (`·.isRight`).
+
+---
+
+## 6. End-to-End IVC & `CompressedSNARK` Composition (`I4`, `D18`)
+
+In `BellaNovaProofs/Nova/Protocol/Composition.lean`, connect the protocol reductions directly to `BellaNovaProofs/Nova/{IVC,CompressedSNARK}.lean` (`LawfulStepCircuit`, `ValidNovaCompressionGenerators`, `ValidNovaZKGenerators`):
+
+1. **`CompressedSNARK` Knowledge Soundness (Two-Theorem Architecture)**:
+   - **Theorem 3.4A (`compressedSNARK_compressionBoundary_rom_knowledge_soundness`)**: In `NovaROSpec`, with no computational assumption, for all $N \ge 1$ (`expectedCalls ≤ 162 * (Q + 1) * (5 ^ kPrim + 5 ^ kSec)`), extracting valid padded header witnesses `CompressedHeaderWitnessesValid pp p numSteps z0 p.zi rW1 rW2 l_w2` on the designated reference proof `p` or non-zero Pallas/Vesta `DiscreteLogRelation` on the IPA bases of `pp`. The theorem asserts that some rewinder family, fixed before `pp`, satisfies the predicate `CompressionBoundaryRewinderSpec` (expected-call bound, and `Pr[reference accepts ∧ extraction fails] ≤ compressedSNARKTheorem4ROMError` in the joint experiment `boundaryExperiment`). The end-to-end theorems take a family and a proof of that predicate as arguments; nothing is obtained by `Classical.choose`. The relation branch reduces to `dlogExperiment` for a uniformly sampled basis (`romExtraction_dlrHit_le_dlogExperiment`, proved); for the fixed bases of a concrete `pp` it stays an explicit error term.
+   - **Theorem 3.4B (`compressedSNARK_endToEnd_knowledge_soundness`, Nova Theorem 4)**: Composes Theorem 3.4A with the per-fold in-circuit NIFS knowledge hypothesis `IVCNIFSKnowledgeAssumption` (a coupled `(bundle, NIFSOpeningOracle)` distribution with per-cycle failure `≤ ε_nifs`, composed to `2·N·ε_nifs` by `ivc_unwinding_foldFail_le`; this is the paper's standard-model heuristic, since the in-circuit challenge is a concrete Poseidon hash) and explicit Poseidon `CollisionResistance` reductions (`crPrimOfEndToEnd`, `crSecOfEndToEnd`). For depth `≤ N` it bounds, in one coupled experiment, the probability that the reference run accepts and no `PreValidStepWitnessTrace` is extracted for it by `endToEndKnowledgeError`; the trace is a `ValidStepWitnessTrace` whenever `stepSpec.pre z0` holds (`stepChain_of_boundaryUnwindKind`, proved). `compressedSNARK_endToEnd_soundness` is the relational `StepChain` corollary in the real acceptance experiment, under the same hypothesis. The unwinding takes an explicit `AugmentedDecoder` (`I7`); with `AugmentedDecoder.ofChoice` the statements are non-vacuous but the collision reductions are not algorithms (`Q2`). The trace is relational: it does not decode per-step advice. Statement shape: `I5`–`I7` in [open-questions.md](open-questions.md), not yet reviewed; open gaps `Q4`–`Q6`.
+2. **`CompressedSNARK` Succinctness, Canonical `"BNVACS01"` Codec, & End-to-End Zero-Knowledge**:
+   - `compressedSNARK_succinct_byteSize` and `compressedSNARK_wireCodec_roundTrip_and_canonical` establish exact `numSteps`-independent proof byte size and canonical (unique-encoding) deserialization; this is not proof non-malleability.
+   - `compressedSNARK_endToEnd_rom_zk` proves 2-stage adaptive programmable-ROM indistinguishability against witness-and-intermediate-state-free $\mathcal{S}_{\text{IVC}}(\text{pp}, N, z_0, z_N)$.
 
 ---
 
@@ -169,9 +168,14 @@ All new modules live under `proofs/BellaNovaProofs/Nova/Protocol/` and are expor
 | Wave | Module | Scope & Deliverable |
 | :--- | :--- | :--- |
 | **`I1`** *(Done, `RG-3`)* | `Nova/Protocol/Foundations.lean` | Pin `VCVio` in `proofs/lakefile.toml`; re-export core `VCVio` modules; provide diamond-free `FieldModel` ↔ `FinEnum`/`Fintype`/`SampleableType` (`PallasFp`, `VestaFp`, `PallasFpˣ`, `VestaFpˣ`), `FieldModel.moduleOfOrderDvd`, and the `commitBlindedAffine` = `VectorPedersen.commitValue` bridge. |
-| **`I2a`** | `Nova/Protocol/PedersenSecurity.lean` | Specialize `VectorPedersen.{correct,perfectlyHiding,bindingAdvantage_le_relation,bindingAdvantage_le_dlog}` and `DiscreteLogRelation.{experiment_le,queryBasis_empty_evalDistEq_uniform}` to `LawfulCommitmentCurve`, `Pallas`, and `Vesta`. |
-| **`I2b`** | `Nova/Protocol/NIFSSecurity.lean` | Prove 3-special soundness (`KSpeciallySoundAt` $\to$ witness or `RelationWitness`) for single-step `NIFS` and `RelaxedNIFS`, plus distributional OTP witness-masking `EvalDistEq` for `RelaxedNIFS` from `otpMaskMap_bijective`. |
-| **`I2c`** | `Nova/Protocol/IPASecurity.lean` | Prove `(2, 5^k, 2)` `Rewinding.thresholdFinder` extraction ($\to$ multilinear opening or `RelationWitness` via `RelationWitness.discharge`) and `RelTriple` `PerfectHVZK` (`ζ_zk = 0`) for `IPACore` (`Pallas.IPA`, `Vesta.IPA`). |
-| **`I2d`** | `Nova/Protocol/SpartanSecurity.lean` | Prove 3-stage split-`Z` Spartan `RoundByRound` + `SchwartzZippel` soundness and compose with `IPASecurity` + `NIFSSecurity` to obtain full interactive `RelaxedR1CSSNARK` knowledge soundness & HVZK. |
-| **`I3`** | `Nova/Protocol/TranscriptROM.lean` | Prove `ByteTranscript` & SAFE `IOPattern` framing injectivity, `sampleFromBase` $< 2^{-1024}$ rejection-sampling TV bound, and ROM Fiat–Shamir soundness & programmable-ROM ZK lifts. |
-| **`I4`** | `Nova/Protocol/Composition.lean` | Compose `I2`–`I3` with `unwindIVCPadded_sound` and `LawfulStepCircuit` to deliver turnkey end-to-end `CompressedSNARK` ROM knowledge-soundness (Regimes A & B) and Zero-Knowledge theorems for any `[StepCircuit]`. |
+| **Shared Defs** *(Done, `RG-4`, 0 `sorry`)* | `Nova/Protocol/Defs.lean` | `sorry`-free shared definitions: `Sha256ROSpec`/`NovaROSpec`, `IsROQueryBound`, Pedersen/IPA group bases, ideal uniform samplers, framed `ByteTranscript`/`ROTranscript`/`ROSeededRNG`, oracle-backed verifiers/provers (`romVerify*`/`romProve*`), `"BNVACS01"` byte-size formulas, and shared satisfaction abbreviations. |
+| **`I2a`** *(7 `sorry`)* | `Nova/Protocol/PedersenSecurity.lean` | Specialize `VectorPedersen.{correct,perfectlyHiding,bindingAdvantage_le_relation,bindingAdvantage_le_dlog}` and `DiscreteLogRelation.{experiment_le,queryBasis_empty_evalDistEq_uniform}` to `LawfulCommitmentCurve`, `Pallas`, and `Vesta`. |
+| **`I2b`** *(6 `sorry`)* | `Nova/Protocol/NIFSSecurity.lean` | Prove 3-special soundness (`KSpeciallySoundAt` $\to$ witness or `RelationWitness`) and `Rewinding.fixedTape` interactive knowledge soundness for single-step `NIFS` and `RelaxedNIFS`, plus commitment hiding and distributional OTP witness-masking `EvalDistEq` from `otpMaskMap_bijective`. |
+| **`I2c`** *(4 `sorry`)* | `Nova/Protocol/IPASecurity.lean` | Prove `(2, 5^k, 2)` `Rewinding.thresholdFinder` extraction ($\to$ multilinear opening or `RelationWitness` via `RelationWitness.discharge`), `romVerifyIPA` acceptance characterization, and `RelTriple` `PerfectHVZK` (`ζ_zk = 0`) for `IPACore` (`Pallas.IPA`, `Vesta.IPA`). |
+| **`I2d`** *(3 `sorry`)* | `Nova/Protocol/SpartanSecurity.lean` | Prove 3-stage split-`Z` Spartan `RoundByRound` + `SchwartzZippel` soundness and compose with `IPASecurity` + `NIFSSecurity` (`spartanStage4DoubleCheck`) to obtain full interactive `RelaxedR1CSSNARK` knowledge soundness & joint compression-branch `PerfectHVZK`. |
+| **`I3a`** *(17 `sorry`)* | `Nova/Protocol/TranscriptROM.lean` | Prove `ByteTranscript` & SAFE `IOPattern` framing injectivity, `sampleFromBase` $< 2^{-1024}$ rejection-sampling TV bounds, state-preserving `SeededRNG` refinement, concrete SHA-256 prover/verifier refinement anchors, and `"BNVACS01"` succinctness & canonical wire-codec round-trip. |
+| **`I3` Completeness** *(6 `sorry`)* | `Nova/Protocol/Completeness.lean` | Prove honest-chain, incremental-step, accepted-predecessor, `proveIO`-guard, and full-ROM distributional completeness for `RecursiveSNARK` and `CompressedSNARK`. |
+| **`I3b`** *(10 `sorry`, 1 proved)* | `Nova/Protocol/ROMSoundness.lean` | Coupled group-blind ROM rewinding harness (`evalSeededRerunSpec`, `runROMExtractionExperiment`), reference-run marginal, `romExtraction_dlrHit_le_dlogExperiment` (proved), and the 8 adaptive sub-protocol ROM knowledge-soundness theorems. |
+| **`I3c`** *(1 `sorry`)* | `Nova/Protocol/ROMZK.lean` | Programmable-ROM transcript helpers, witness-free `simCompressedLayerA` ($\mathcal{S}_{\text{Comp}}$), and Layer A 2-stage adaptive programmable-ROM zero-knowledge (`compressedSNARK_layerA_rom_zk`). |
+| **`I4`** *(7 `sorry`, 3 proved)* | `Nova/Protocol/Composition.lean` | Compose `I2`–`I3` with `unwindIVCPadded_oracle_preTrace` and `LawfulStepCircuit` to deliver end-to-end `CompressedSNARK` ROM knowledge soundness (Theorems 3.4A & 3.4B + relational soundness corollary) and Layer B end-to-end cycle-boundary Zero-Knowledge. |
+| **Spec Gate** *(`D22`, `RG-4`, 0 `sorry`)* | `Nova/Protocol/Spec.lean` | Thin top-level public re-export of `Foundations`, `Defs`, and all 9 wave modules above. |

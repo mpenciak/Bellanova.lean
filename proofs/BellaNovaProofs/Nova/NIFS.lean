@@ -73,6 +73,62 @@ private theorem ofCycle_toCycle_x_generic {F B : Type} [FieldModel F] [FieldMode
   rw [limbsToNat_natToLimbs h64 (lt_trans (FieldModel.toNat_lt (F := F) xs[i]) hF)]
   exact FieldModel.cast_toNat xs[i]
 
+private theorem limbsToNatAux_inj {B : Type} [FieldModel B] {w k : Nat} {a b : Vector B k}
+    (ha : ∀ i (hi : i < k), FieldModel.toNat a[i] < 2 ^ w)
+    (hb : ∀ i (hi : i < k), FieldModel.toNat b[i] < 2 ^ w) :
+    ∀ (m : Nat) (hm : m ≤ k),
+      limbsToNatAux w a m hm = limbsToNatAux w b m hm →
+      ∀ i (hi : i < m), a[i]'(lt_of_lt_of_le hi hm) = b[i]'(lt_of_lt_of_le hi hm)
+  | 0, _, _, i, hi => absurd hi (Nat.not_lt_zero i)
+  | m + 1, hm, heq, i, hi => by
+    simp only [limbsToNatAux, FieldModel.primeField_toNat] at heq
+    have ha_lo : limbsToNatAux w a m (Nat.le_of_succ_le hm) < (2 ^ w) ^ m :=
+      limbsToNatAux_lt w a m (Nat.le_of_succ_le hm) fun j hj => ha j (lt_of_lt_of_le hj (Nat.le_of_succ_le hm))
+    have hb_lo : limbsToNatAux w b m (Nat.le_of_succ_le hm) < (2 ^ w) ^ m :=
+      limbsToNatAux_lt w b m (Nat.le_of_succ_le hm) fun j hj => hb j (lt_of_lt_of_le hj (Nat.le_of_succ_le hm))
+    have hhi_eq : FieldModel.toNat (a[m]'hm) = FieldModel.toNat (b[m]'hm) := by
+      by_contra hne
+      rcases Nat.lt_or_gt_of_ne hne with hlt | hgt
+      · have hle : (FieldModel.toNat (a[m]'hm) + 1) * (2 ^ w) ^ m ≤ FieldModel.toNat (b[m]'hm) * (2 ^ w) ^ m :=
+          Nat.mul_le_mul_right _ hlt
+        rw [Nat.add_mul, Nat.one_mul] at hle; omega
+      · have hle : (FieldModel.toNat (b[m]'hm) + 1) * (2 ^ w) ^ m ≤ FieldModel.toNat (a[m]'hm) * (2 ^ w) ^ m :=
+          Nat.mul_le_mul_right _ hgt
+        rw [Nat.add_mul, Nat.one_mul] at hle; omega
+    have hlo_eq : limbsToNatAux w a m (Nat.le_of_succ_le hm) = limbsToNatAux w b m (Nat.le_of_succ_le hm) := by
+      rw [hhi_eq] at heq; omega
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hlt | rfl
+    · exact limbsToNatAux_inj ha hb m (Nat.le_of_succ_le hm) hlo_eq i hlt
+    · exact FieldModel.toNat_injective hhi_eq
+
+private theorem limbsToNat_injective {B : Type} [FieldModel B] {w k : Nat} {a b : Limbs k B}
+    (ha : limbsBounded w a) (hb : limbsBounded w b) (heq : limbsToNat w a = limbsToNat w b) :
+    a = b := by
+  cases a with | mk va => cases b with | mk vb =>
+  congr 1; apply Vector.ext; intro i hi
+  exact limbsToNatAux_inj
+    (fun j hj => by simpa [limbsBounded, FieldModel.primeField_toNat] using ha j hj)
+    (fun j hj => by simpa [limbsBounded, FieldModel.primeField_toNat] using hb j hj)
+    k (Nat.le_refl k) heq i hi
+
+private theorem natToLimbs_limbsToNat {B : Type} [FieldModel B] {w k : Nat}
+    (hw : 2 ^ w ≤ FieldModel.modulus B) {l : Limbs k B} (hl : limbsBounded w l) :
+    natToLimbs (F := B) k w (limbsToNat w l) = l :=
+  limbsToNat_injective (limbsBounded_natToLimbs hw _) hl (limbsToNat_natToLimbs hw (limbsToNat_lt hl))
+
+private theorem toCycle_ofCycle_x_generic {F B : Type} [FieldModel F] [FieldModel B]
+    (h64 : 2 ^ 64 ≤ FieldModel.modulus B) {arity : Nat} {xs : Vector (Limbs 4 B) arity}
+    (hcanon : ∀ (j : Nat) (hj : j < arity),
+      limbsBounded 64 xs[j] ∧ limbsToNat 64 xs[j] < FieldModel.modulus F) :
+    (Vector.ofFn fun j : Fin arity =>
+      natToLimbs (F := B) 4 64
+        (FieldModel.toNat ((Array.map (fun ls => ((limbsToNat 64 ls : Nat) : F)) xs.toArray).getD j.val 0))) = xs := by
+  apply Vector.ext; intro j hj
+  have hjArr : j < (Array.map (fun ls => ((limbsToNat 64 ls : Nat) : F)) xs.toArray).size := by simp [hj]
+  simp only [Vector.getElem_ofFn, getD_of_lt _ _ hjArr, Array.getElem_map, Vector.getElem_toArray]
+  rw [FieldModel.toNat_natCast_of_lt (hcanon j hj).2]
+  exact natToLimbs_limbsToNat h64 (hcanon j hj).1
+
 private theorem fold_curvePoint_eq_inCircuit {F : Type} [FieldModel F] {b : F}
     (h3 : 3 < FieldModel.modulus F) (hb : b ≠ 0) {p q res : CurvePoint F}
     (hp : onCurve b p) (hq : onCurve b q) (hres : onCurve b res)
@@ -242,6 +298,43 @@ theorem ofCycleInstance_toCycleInstanceWith_relaxed {arity : Nat} {U : RelaxedR1
     (ofCycle_toCycle_x_generic (F := VestaFp) (B := PallasFp) pallas_two_pow_64_le pasta_q_lt_2_256 hx)
   rw [PallasFp.toNat_natCast, Nat.mod_eq_of_lt hu]; exact FieldModel.cast_toNat (F := VestaFp) u
 
+theorem toCycleInstanceWith_ofCycleInstance_r1cs {arity : Nat}
+    {u : CycleR1CSInstance arity 4 PallasFp}
+    (hW : onCurve BellaNova.Pallas.b u.commW)
+    (hx : ∀ (j : Nat) (hj : j < arity), limbsBounded 64 u.x[j] ∧ limbsToNat 64 u.x[j] < Pasta.q) :
+    (R1CSInstance.ofCycleInstance u).commW.isOnCurve = true ∧
+    (R1CSInstance.ofCycleInstance u).x.size = arity ∧
+    (R1CSInstance.ofCycleInstance u).toCycleInstanceWith arity = u := by
+  cases u with | mk cW xs =>
+  refine ⟨BellaNova.Pallas.Affine.isOnCurve_ofCurvePoint hW, by simp [R1CSInstance.ofCycleInstance], ?_⟩
+  simp only [R1CSInstance.ofCycleInstance, R1CSInstance.toCycleInstanceWith] at hW hx ⊢
+  exact congrArg₂ CycleR1CSInstance.mk (BellaNova.Pallas.Affine.toCurvePoint_ofCurvePoint hW)
+    (toCycle_ofCycle_x_generic (F := VestaFp) (B := PallasFp) pallas_two_pow_64_le hx)
+
+theorem toCycleInstanceWith_ofCycleInstance_relaxed {arity : Nat}
+    {U : CycleRelaxedR1CSInstance arity 4 PallasFp}
+    (hValid : CycleRunningValid BellaNova.Pallas.b 64 U)
+    (hx : ∀ (j : Nat) (hj : j < arity), limbsToNat 64 U.x[j] < Pasta.q) :
+    (RelaxedR1CSInstance.ofCycleInstance U).commW.isOnCurve = true ∧
+    (RelaxedR1CSInstance.ofCycleInstance U).commE.isOnCurve = true ∧
+    (RelaxedR1CSInstance.ofCycleInstance U).x.size = arity ∧
+    (RelaxedR1CSInstance.ofCycleInstance U).u.toNat = U.u.toNat ∧
+    (RelaxedR1CSInstance.ofCycleInstance U).toCycleInstanceWith arity = U := by
+  cases U with | mk cW cE u xs =>
+  obtain ⟨hW, hE, hBd⟩ := hValid
+  have huNat : (VestaFp.ofNat u.toNat).toNat = u.toNat :=
+    VestaFp.toNat_natCast u.toNat |>.trans
+      (Nat.mod_eq_of_lt (lt_trans (FieldModel.toNat_lt (F := PallasFp) u) pasta_p_lt_vesta_modulus))
+  refine ⟨BellaNova.Pallas.Affine.isOnCurve_ofCurvePoint hW,
+    BellaNova.Pallas.Affine.isOnCurve_ofCurvePoint hE,
+    by simp [RelaxedR1CSInstance.ofCycleInstance], huNat, ?_⟩
+  simp only [RelaxedR1CSInstance.ofCycleInstance, RelaxedR1CSInstance.toCycleInstanceWith]
+  exact congr (congr (congr (congrArg CycleRelaxedR1CSInstance.mk
+    (BellaNova.Pallas.Affine.toCurvePoint_ofCurvePoint hW))
+    (BellaNova.Pallas.Affine.toCurvePoint_ofCurvePoint hE))
+    (by rw [huNat]; exact FieldModel.cast_toNat (F := PallasFp) u))
+    (toCycle_ofCycle_x_generic (F := VestaFp) (B := PallasFp) pallas_two_pow_64_le fun j hj => ⟨hBd j hj, hx j hj⟩)
+
 namespace NIFS
 
 theorem challengeFull_eq {arity : Nat} (ppDigest : PallasFp)
@@ -307,6 +400,26 @@ theorem verify_eq_ok_iff (ppDigest : PallasFp) (U1 : RelaxedR1CSInstance) (u2 : 
   · unfold verify; vcgen <;> simp_all
   · rintro _ ⟨hW1, hE1, hW2, hT, hX, hU, rfl⟩; unfold verify; vcgen <;> simp_all; omega
 
+/-- Named `Prop` verification spec for `Pallas.NIFS.verify` (avoiding `min Pasta.p Pasta.q`
+`Decidable` reduction inside `Type` structure elaborators). -/
+structure VerifyProp (ppDigest : PallasFp) (U1 : RelaxedR1CSInstance) (u2 : R1CSInstance)
+    (proof : NIFSProof) (U' : RelaxedR1CSInstance) : Prop where
+  commW1_onCurve : U1.commW.isOnCurve = true
+  commE1_onCurve : U1.commE.isOnCurve = true
+  commW2_onCurve : u2.commW.isOnCurve = true
+  commT_onCurve : proof.commT.isOnCurve = true
+  x_size_eq : U1.x.size = u2.x.size
+  u_noWrap : U1.u.toNat + 2 ^ nifsChallBits < Pasta.p
+  out_eq : U' = RelaxedR1CSInstance.fold U1 u2 proof.commT (challenge ppDigest U1 u2 proof.commT)
+
+theorem verify_iff_verifyProp (ppDigest : PallasFp) (U1 : RelaxedR1CSInstance) (u2 : R1CSInstance)
+    (proof : NIFSProof) (U' : RelaxedR1CSInstance) :
+    verify ppDigest U1 u2 proof = .ok U' ↔ VerifyProp ppDigest U1 u2 proof U' := by
+  have hpq : min Pasta.p Pasta.q = Pasta.p := Nat.min_eq_left (Nat.le_of_lt pasta_p_lt_vesta_modulus)
+  rw [verify_eq_ok_iff, hpq]
+  exact ⟨fun ⟨h1, h2, h3, h4, h5, h6, h7⟩ => ⟨h1, h2, h3, h4, h5, h6, h7⟩,
+    fun ⟨h1, h2, h3, h4, h5, h6, h7⟩ => ⟨h1, h2, h3, h4, h5, h6, h7⟩⟩
+
 theorem toCycleInstanceWith_of_verify_ok {arity : Nat} {ppDigest : PallasFp}
     {U1 U' : RelaxedR1CSInstance} {u2 : R1CSInstance} {proof : NIFSProof}
     (hX : U1.x.size = arity) (hver : verify ppDigest U1 u2 proof = .ok U') :
@@ -319,6 +432,53 @@ theorem toCycleInstanceWith_of_verify_ok {arity : Nat} {ppDigest : PallasFp}
   obtain ⟨hW1, hE1, hW2, hT, hXeq, hNoWrap, rfl⟩ := (verify_eq_ok_iff ..).mp hver
   exact toCycleInstanceWith_fold_eq_cycleNovaNIFSVerifyWith ppDigest U1 u2 proof.commT
     hW1 hE1 hW2 hT hX (hXeq.symm.trans hX) hNoWrap
+
+theorem verify_of_cycleFold_eq {ppDigest : PallasFp}
+    {rU1 : RelaxedR1CSInstance}
+    {U1 : CycleRelaxedR1CSInstance 2 4 PallasFp}
+    {u1 : CycleR1CSInstance 2 4 PallasFp}
+    {commT1 : CurvePoint PallasFp}
+    (hrW : rU1.commW.isOnCurve = true) (hrE : rU1.commE.isOnCurve = true)
+    (hrX : rU1.x.size = 2) (hrU : rU1.u.toNat < Pasta.p)
+    (hRun : CycleRunningValid BellaNova.Pallas.b 64 U1)
+    (hRunX : ∀ j (hj : j < 2), limbsToNat 64 U1.x[j] < Pasta.q)
+    (hRunU : U1.u.toNat + 2 ^ nifsChallBits < Pasta.p)
+    (hu1W : onCurve BellaNova.Pallas.b u1.commW)
+    (hu1X : ∀ j (hj : j < 2), limbsBounded 64 u1.x[j] ∧ limbsToNat 64 u1.x[j] < Pasta.q)
+    (hTW : onCurve BellaNova.Pallas.b commT1)
+    (hFold : rU1.toCycleInstance = secondaryNIFSFold ppDigest U1 u1 commT1) :
+    verify ppDigest (RelaxedR1CSInstance.ofCycleInstance U1)
+      (R1CSInstance.ofCycleInstance u1) ⟨BellaNova.Pallas.Affine.ofCurvePoint commT1⟩ = .ok rU1 := by
+  obtain ⟨hU1W, hU1E, hU1X, hU1u, hU1cyc⟩ := toCycleInstanceWith_ofCycleInstance_relaxed hRun hRunX
+  obtain ⟨hu1W', hu1X', hu1cyc⟩ := toCycleInstanceWith_ofCycleInstance_r1cs hu1W hu1X
+  have hTW' := BellaNova.Pallas.Affine.isOnCurve_ofCurvePoint hTW
+  have hTcyc := BellaNova.Pallas.Affine.toCurvePoint_ofCurvePoint hTW
+  have hnw : (RelaxedR1CSInstance.ofCycleInstance U1).u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q := by
+    have : Pasta.p < Pasta.q := pasta_p_lt_vesta_modulus
+    omega
+  obtain ⟨hfW, hfE, hfu, hfX, hfcyc⟩ := toCycleInstanceWith_fold_eq_cycleNovaNIFSVerifyWith ppDigest
+    (RelaxedR1CSInstance.ofCycleInstance U1) (R1CSInstance.ofCycleInstance u1)
+    (BellaNova.Pallas.Affine.ofCurvePoint commT1) hU1W hU1E hu1W' hTW' hU1X hu1X' hnw
+  have hrLt := challenge_lt ppDigest (RelaxedR1CSInstance.ofCycleInstance U1)
+    (R1CSInstance.ofCycleInstance u1) (BellaNova.Pallas.Affine.ofCurvePoint commT1)
+  have hfU_lt : (RelaxedR1CSInstance.fold (RelaxedR1CSInstance.ofCycleInstance U1)
+      (R1CSInstance.ofCycleInstance u1) (BellaNova.Pallas.Affine.ofCurvePoint commT1)
+      (challenge ppDigest (RelaxedR1CSInstance.ofCycleInstance U1)
+        (R1CSInstance.ofCycleInstance u1) (BellaNova.Pallas.Affine.ofCurvePoint commT1))).u.toNat < Pasta.p := by
+    omega
+  have hInputEq : toCycleNIFSInputWith 2 ppDigest (RelaxedR1CSInstance.ofCycleInstance U1)
+      (R1CSInstance.ofCycleInstance u1) (BellaNova.Pallas.Affine.ofCurvePoint commT1) =
+      ⟨ppDigest, U1, u1, commT1⟩ := by
+    unfold toCycleNIFSInputWith; rw [hU1cyc, hu1cyc, hTcyc]
+  have hcycEq : (RelaxedR1CSInstance.fold (RelaxedR1CSInstance.ofCycleInstance U1)
+      (R1CSInstance.ofCycleInstance u1) (BellaNova.Pallas.Affine.ofCurvePoint commT1)
+      (challenge ppDigest (RelaxedR1CSInstance.ofCycleInstance U1)
+        (R1CSInstance.ofCycleInstance u1) (BellaNova.Pallas.Affine.ofCurvePoint commT1))).toCycleInstanceWith 2 =
+      rU1.toCycleInstanceWith 2 := by
+    rw [hfcyc, hInputEq]; exact hFold.symm
+  have hrU1_eq : rU1 = _ := (ofCycleInstance_toCycleInstanceWith_relaxed hrW hrE hrU hrX).symm.trans
+    (hcycEq ▸ ofCycleInstance_toCycleInstanceWith_relaxed hfW hfE hfU_lt hfX)
+  exact (verify_eq_ok_iff ..).mpr ⟨hU1W, hU1E, hu1W', hTW', hU1X.trans hu1X'.symm, hnw, hrU1_eq⟩
 
 /-- Exact iff characterization of `Pallas.NIFS.proveChecked` (via `Std.WP` `vcgen`). -/
 theorem proveChecked_eq_ok_iff (ppDigest : PallasFp) (shape : R1CSShape VestaFp)
@@ -463,6 +623,43 @@ theorem ofCycleInstance_toCycleInstanceWith_relaxed {arity : Nat} {U : RelaxedR1
   have huQ : u.toNat < Pasta.q := lt_trans (FieldModel.toNat_lt (F := PallasFp) u) pasta_p_lt_vesta_modulus
   rw [VestaFp.toNat_natCast, Nat.mod_eq_of_lt huQ]; exact FieldModel.cast_toNat (F := PallasFp) u
 
+theorem toCycleInstanceWith_ofCycleInstance_r1cs {arity : Nat}
+    {u : CycleR1CSInstance arity 4 VestaFp}
+    (hW : onCurve BellaNova.Vesta.b u.commW)
+    (hx : ∀ (j : Nat) (hj : j < arity), limbsBounded 64 u.x[j] ∧ limbsToNat 64 u.x[j] < Pasta.p) :
+    (R1CSInstance.ofCycleInstance u).commW.isOnCurve = true ∧
+    (R1CSInstance.ofCycleInstance u).x.size = arity ∧
+    (R1CSInstance.ofCycleInstance u).toCycleInstanceWith arity = u := by
+  cases u with | mk cW xs =>
+  refine ⟨BellaNova.Vesta.Affine.isOnCurve_ofCurvePoint hW, by simp [R1CSInstance.ofCycleInstance], ?_⟩
+  simp only [R1CSInstance.ofCycleInstance, R1CSInstance.toCycleInstanceWith] at hW hx ⊢
+  exact congrArg₂ CycleR1CSInstance.mk (BellaNova.Vesta.Affine.toCurvePoint_ofCurvePoint hW)
+    (toCycle_ofCycle_x_generic (F := PallasFp) (B := VestaFp) vesta_two_pow_64_le hx)
+
+theorem toCycleInstanceWith_ofCycleInstance_relaxed {arity : Nat}
+    {U : CycleRelaxedR1CSInstance arity 4 VestaFp}
+    (hValid : CycleRunningValid BellaNova.Vesta.b 64 U)
+    (hx : ∀ (j : Nat) (hj : j < arity), limbsToNat 64 U.x[j] < Pasta.p)
+    (hu : U.u.toNat < Pasta.p) :
+    (RelaxedR1CSInstance.ofCycleInstance U).commW.isOnCurve = true ∧
+    (RelaxedR1CSInstance.ofCycleInstance U).commE.isOnCurve = true ∧
+    (RelaxedR1CSInstance.ofCycleInstance U).x.size = arity ∧
+    (RelaxedR1CSInstance.ofCycleInstance U).u.toNat = U.u.toNat ∧
+    (RelaxedR1CSInstance.ofCycleInstance U).toCycleInstanceWith arity = U := by
+  cases U with | mk cW cE u xs =>
+  obtain ⟨hW, hE, hBd⟩ := hValid
+  have huNat : (PallasFp.ofNat u.toNat).toNat = u.toNat :=
+    PallasFp.toNat_natCast u.toNat |>.trans (Nat.mod_eq_of_lt hu)
+  refine ⟨BellaNova.Vesta.Affine.isOnCurve_ofCurvePoint hW,
+    BellaNova.Vesta.Affine.isOnCurve_ofCurvePoint hE,
+    by simp [RelaxedR1CSInstance.ofCycleInstance], huNat, ?_⟩
+  simp only [RelaxedR1CSInstance.ofCycleInstance, RelaxedR1CSInstance.toCycleInstanceWith]
+  exact congr (congr (congr (congrArg CycleRelaxedR1CSInstance.mk
+    (BellaNova.Vesta.Affine.toCurvePoint_ofCurvePoint hW))
+    (BellaNova.Vesta.Affine.toCurvePoint_ofCurvePoint hE))
+    (by rw [huNat]; exact FieldModel.cast_toNat (F := VestaFp) u))
+    (toCycle_ofCycle_x_generic (F := PallasFp) (B := VestaFp) vesta_two_pow_64_le fun j hj => ⟨hBd j hj, hx j hj⟩)
+
 namespace NIFS
 
 theorem challengeFull_eq {arity : Nat} (ppDigest : VestaFp)
@@ -528,6 +725,26 @@ theorem verify_eq_ok_iff (ppDigest : VestaFp) (U1 : RelaxedR1CSInstance) (u2 : R
   · unfold verify; vcgen <;> simp_all
   · rintro _ ⟨hW1, hE1, hW2, hT, hX, hU, rfl⟩; unfold verify; vcgen <;> simp_all; omega
 
+/-- Named `Prop` verification spec for `Vesta.NIFS.verify` (avoiding `min Pasta.p Pasta.q`
+`Decidable` reduction inside `Type` structure elaborators). -/
+structure VerifyProp (ppDigest : VestaFp) (U1 : RelaxedR1CSInstance) (u2 : R1CSInstance)
+    (proof : NIFSProof) (U' : RelaxedR1CSInstance) : Prop where
+  commW1_onCurve : U1.commW.isOnCurve = true
+  commE1_onCurve : U1.commE.isOnCurve = true
+  commW2_onCurve : u2.commW.isOnCurve = true
+  commT_onCurve : proof.commT.isOnCurve = true
+  x_size_eq : U1.x.size = u2.x.size
+  u_noWrap : U1.u.toNat + 2 ^ nifsChallBits < Pasta.p
+  out_eq : U' = RelaxedR1CSInstance.fold U1 u2 proof.commT (challenge ppDigest U1 u2 proof.commT)
+
+theorem verify_iff_verifyProp (ppDigest : VestaFp) (U1 : RelaxedR1CSInstance) (u2 : R1CSInstance)
+    (proof : NIFSProof) (U' : RelaxedR1CSInstance) :
+    verify ppDigest U1 u2 proof = .ok U' ↔ VerifyProp ppDigest U1 u2 proof U' := by
+  have hpq : min Pasta.p Pasta.q = Pasta.p := Nat.min_eq_left (Nat.le_of_lt pasta_p_lt_vesta_modulus)
+  rw [verify_eq_ok_iff, hpq]
+  exact ⟨fun ⟨h1, h2, h3, h4, h5, h6, h7⟩ => ⟨h1, h2, h3, h4, h5, h6, h7⟩,
+    fun ⟨h1, h2, h3, h4, h5, h6, h7⟩ => ⟨h1, h2, h3, h4, h5, h6, h7⟩⟩
+
 theorem toCycleInstanceWith_of_verify_ok {arity : Nat} {ppDigest : VestaFp}
     {U1 U' : RelaxedR1CSInstance} {u2 : R1CSInstance} {proof : NIFSProof}
     (hX : U1.x.size = arity) (hver : verify ppDigest U1 u2 proof = .ok U') :
@@ -540,6 +757,47 @@ theorem toCycleInstanceWith_of_verify_ok {arity : Nat} {ppDigest : VestaFp}
   obtain ⟨hW1, hE1, hW2, hT, hXeq, hNoWrap, rfl⟩ := (verify_eq_ok_iff ..).mp hver
   exact toCycleInstanceWith_fold_eq_cycleNovaNIFSVerifyWith ppDigest U1 u2 proof.commT
     hW1 hE1 hW2 hT hX (hXeq.symm.trans hX) hNoWrap
+
+theorem verify_of_cycleFold_eq {ppDigest : VestaFp}
+    {rU2 : RelaxedR1CSInstance}
+    {U2 : CycleRelaxedR1CSInstance 2 4 VestaFp}
+    {u2 : CycleR1CSInstance 2 4 VestaFp}
+    {commT2 : CurvePoint VestaFp}
+    (hrW : rU2.commW.isOnCurve = true) (hrE : rU2.commE.isOnCurve = true)
+    (hrX : rU2.x.size = 2)
+    (hRun : CycleRunningValid BellaNova.Vesta.b 64 U2)
+    (hRunX : ∀ j (hj : j < 2), limbsToNat 64 U2.x[j] < Pasta.p)
+    (hRunU : U2.u.toNat + 2 ^ nifsChallBits < Pasta.p)
+    (hu2W : onCurve BellaNova.Vesta.b u2.commW)
+    (hu2X : ∀ j (hj : j < 2), limbsBounded 64 u2.x[j] ∧ limbsToNat 64 u2.x[j] < Pasta.p)
+    (hTW : onCurve BellaNova.Vesta.b commT2)
+    (hFold : rU2.toCycleInstance = primaryNIFSFold ppDigest U2 u2 commT2) :
+    verify ppDigest (RelaxedR1CSInstance.ofCycleInstance U2)
+      (R1CSInstance.ofCycleInstance u2) ⟨BellaNova.Vesta.Affine.ofCurvePoint commT2⟩ = .ok rU2 := by
+  have hu2_lt : U2.u.toNat < Pasta.p := lt_of_le_of_lt (Nat.le_add_right _ _) hRunU
+  obtain ⟨hU2W, hU2E, hU2X, hU2u, hU2cyc⟩ := toCycleInstanceWith_ofCycleInstance_relaxed hRun hRunX hu2_lt
+  obtain ⟨hu2W', hu2X', hu2cyc⟩ := toCycleInstanceWith_ofCycleInstance_r1cs hu2W hu2X
+  have hTW' := BellaNova.Vesta.Affine.isOnCurve_ofCurvePoint hTW
+  have hTcyc := BellaNova.Vesta.Affine.toCurvePoint_ofCurvePoint hTW
+  have hnw : (RelaxedR1CSInstance.ofCycleInstance U2).u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q := by
+    have : Pasta.p < Pasta.q := pasta_p_lt_vesta_modulus
+    omega
+  obtain ⟨hfW, hfE, _, hfX, hfcyc⟩ := toCycleInstanceWith_fold_eq_cycleNovaNIFSVerifyWith ppDigest
+    (RelaxedR1CSInstance.ofCycleInstance U2) (R1CSInstance.ofCycleInstance u2)
+    (BellaNova.Vesta.Affine.ofCurvePoint commT2) hU2W hU2E hu2W' hTW' hU2X hu2X' hnw
+  have hInputEq : toCycleNIFSInputWith 2 ppDigest (RelaxedR1CSInstance.ofCycleInstance U2)
+      (R1CSInstance.ofCycleInstance u2) (BellaNova.Vesta.Affine.ofCurvePoint commT2) =
+      ⟨ppDigest, U2, u2, commT2⟩ := by
+    unfold toCycleNIFSInputWith; rw [hU2cyc, hu2cyc, hTcyc]
+  have hcycEq : (RelaxedR1CSInstance.fold (RelaxedR1CSInstance.ofCycleInstance U2)
+      (R1CSInstance.ofCycleInstance u2) (BellaNova.Vesta.Affine.ofCurvePoint commT2)
+      (challenge ppDigest (RelaxedR1CSInstance.ofCycleInstance U2)
+        (R1CSInstance.ofCycleInstance u2) (BellaNova.Vesta.Affine.ofCurvePoint commT2))).toCycleInstanceWith 2 =
+      rU2.toCycleInstanceWith 2 := by
+    rw [hfcyc, hInputEq]; exact hFold.symm
+  have hrU2_eq : rU2 = _ := (ofCycleInstance_toCycleInstanceWith_relaxed hrW hrE hrX).symm.trans
+    (hcycEq ▸ ofCycleInstance_toCycleInstanceWith_relaxed hfW hfE hfX)
+  exact (verify_eq_ok_iff ..).mpr ⟨hU2W, hU2E, hu2W', hTW', hU2X.trans hu2X'.symm, hnw, hrU2_eq⟩
 
 /-- Exact iff characterization of `Vesta.NIFS.proveChecked` (via `Std.WP` `vcgen`). -/
 theorem proveChecked_eq_ok_iff (ppDigest : VestaFp) (shape : R1CSShape PallasFp)

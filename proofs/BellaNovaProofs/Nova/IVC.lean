@@ -18,8 +18,18 @@ standard Lean axioms only:
 3. Multi-step `RecursiveSNARK` completeness (`init_complete_exact`, `step_complete_exact`,
    `proveSteps_complete_exact`, plus `StepDeterministic` corollaries `init_complete`,
    `step_complete`, `proveSteps_complete`).
-4. Constructive inductive algebraic soundness (`verify_sound`, `verifyChecked_sound`,
-   `unwindIVCPadded_sound`) returning either a `StepChain` or a concrete hash-collision pair.
+4. IVC unwinding against an arbitrary candidate extractor (`NIFSOpeningOracle`) and an explicit
+   decoder of augmented-circuit openings (`AugmentedDecoder`): `unwindIVCPadded_oracle_preTrace` /
+   `unwindIVCPadded_oracle_trace_sound` return a witness trace, a hash collision, or the exact fold
+   claim (`PallasFoldClaim` / `VestaFoldClaim`) that holds but was not opened. No value is obtained
+   by `Classical.choose`: every hash preimage comes from the decoder and every opening from the
+   oracle (the remaining classical steps are case splits on checkable propositions). This is the
+   form the probabilistic statements in `Nova/Protocol/Spec.lean` consume.
+5. Conditional shape lemmas (`verify_sound`, `verifyChecked_sound`, `unwindIVCPadded_sound`): the
+   same unwinding under a *total* NIFS extractor record (`NIFSExtractor`,
+   `CompressedNIFSExtractor`), returning a `StepChain` or a hash-collision pair. These are
+   implications from a hypothesis that is not established anywhere (and is not expected to be
+   satisfiable for the real parameters); they are not security statements.
 -/
 
 set_option experimental.vcgen true
@@ -1061,12 +1071,11 @@ private theorem proveStep_recursive_eval {arity : Nat} {UserH : Type}
     ite_false_step (by intro h; rw [Bool.not_eq_true'] at h; exact Bool.false_ne_true (h.symm.trans hok2)) <|
     except_bind_ok_step (hT1_1.symm ▸ hFoldW1) <| except_bind_ok_step hFoldW2 rfl
 
-/-- **Recursive-step (`k → k + 1`) completeness of `RecursiveSNARK.step` / `proveStep` under
-`ExactHonestStep`** (`D78`, without requiring `StepDeterministic`): given `IVCInvariant` at step
-`k ≥ 1`, `(k + 1) * 2 ^ 128 < min(Pasta.p, Pasta.q)`, `stepSpec.pre snark.zi`, and
-`ExactHonestStep step userAdvice snark.zi zNext`, `RecursiveSNARK.step` succeeds and produces
-`snark'` with `snark'.zi = zNext` satisfying `IVCInvariant` at step `k + 1`. -/
-theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
+/-- **Incremental recursive-step (`k → k + 1`) completeness from any accepted `RecursiveSNARK`**
+under `ExactHonestStep` (`D78`): given `IVCVerifyProp pp snark k z0` together with single-step
+no-wrap slack on `snark.rU1.u`, `snark.rU2.u`, and `(k + 1) * 2 ^ 128 < min(Pasta.p, Pasta.q)`,
+`RecursiveSNARK.step` succeeds and produces `snark'` satisfying `IVCVerifyProp` at `k + 1`. -/
+theorem step_of_verify_exact {C : Type u} {arity : Nat} {UserH : Type}
     [StepCircuit VestaFp C arity UserH] {step : C}
     {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
     {pp : PublicParams arity UserH}
@@ -1074,7 +1083,9 @@ theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
     (hPed1 : Pallas.PedersenHomomorphic pp.ckPrimary)
     (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary)
     {z0 zNext : Vector VestaFp arity} {k : Nat} {snark : RecursiveSNARK arity}
-    (hinv : IVCInvariant stepSpec pp z0 k snark)
+    (hvp : IVCVerifyProp pp snark k z0)
+    (hNoWrap1 : snark.rU1.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (hNoWrap2 : snark.rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q)
     (hNoWrapNext : (k + 1) * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
     (userAdvice : UserH) (hPre : stepSpec.pre snark.zi)
     (hExact : ExactHonestStep step userAdvice snark.zi zNext)
@@ -1082,26 +1093,30 @@ theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
     ∃ snark' : RecursiveSNARK arity,
       RecursiveSNARK.step pp snark userAdvice blinding = .ok snark' ∧
       snark'.zi = zNext ∧
-      IVCInvariant stepSpec pp z0 (k + 1) snark' := by
+      IVCVerifyProp pp snark' (k + 1) z0 ∧
+      snark'.rU1.u.toNat < snark.rU1.u.toNat + 2 ^ nifsChallBits ∧
+      snark'.rU2.u.toNat < snark.rU2.u.toNat + 2 ^ nifsChallBits ∧
+      snark'.l_u2.x.getD 0 0 =
+        PallasFp.ofNat (ivcHashPrimary pp.digest.primary (k + 1) z0 snark'.zi
+          snark'.rU2.toCycleInstance snark'.ri1).toNat ∧
+      stepSpec.post snark.zi snark'.zi := by
   obtain ⟨hwf1, hwf2, _, _, hnumPub1, hnumPub2, hAux1, hCons1, hAux2, hCons2⟩ := pp_shapes_aux hComp hStep
-  have hk_pos : 0 < k := hinv.step_pos
+  have hk_pos : 0 < k := hvp.step_pos
   have hk_lt_p : k < Pasta.p :=
-    lt_of_lt_of_le (lt_of_le_of_lt (by simpa using Nat.mul_le_mul_left k Nat.one_le_two_pow) hinv.noWrap_k)
+    lt_of_lt_of_le (lt_of_le_of_lt (by simpa using Nat.mul_le_mul_left k Nat.one_le_two_pow) hvp.noWrap)
       (Nat.min_le_left _ _)
   have hk_lt_q : k < Pasta.q := lt_trans hk_lt_p pasta_p_lt_vesta_modulus
   -- 1. Secondary NIFS fold on Vesta
-  have hsubK : (k - 1) * 2 ^ nifsChallBits + 2 ^ nifsChallBits = k * 2 ^ nifsChallBits := by
-    cases k with | zero => omega | succ m => simp [Nat.succ_mul]
-  have hnoWrap2 : snark.rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q := by
-    have := hinv.rU2_u_le; have := hinv.noWrap_k; omega
   have hnifs2 := Vesta.NIFS.prove_verify_complete hPed2 pp.digest.primary pp.shapeSecondary
-    hinv.sat_rU2 hinv.sat_l_u2 hnoWrap2 blinding.rT2
+    hvp.sat_rU2 hvp.sat_l_u2 hNoWrap2 blinding.rT2
   set T2 := (Vesta.commitT pp.shapeSecondary pp.ckSecondary snark.rU2 snark.rW2 snark.l_u2 snark.l_w2 blinding.rT2).1
   set commT2 := (Vesta.commitT pp.shapeSecondary pp.ckSecondary snark.rU2 snark.rW2 snark.l_u2 snark.l_w2 blinding.rT2).2
   set r2 := Vesta.NIFS.challenge pp.digest.primary snark.rU2 snark.l_u2 commT2
   set rU2' := snark.rU2.fold snark.l_u2 commT2 r2
   set rW2' := snark.rW2.fold snark.l_w2 T2 blinding.rT2 r2
-  have hfold2 := Vesta.isSatRelaxed_fold hPed2 pp.shapeSecondary hinv.sat_rU2 hinv.sat_l_u2 blinding.rT2 r2
+  rw [show Vesta.NIFS.prove pp.digest.primary pp.shapeSecondary pp.ckSecondary snark.rU2 snark.rW2 snark.l_u2 snark.l_w2 blinding.rT2 =
+    (⟨commT2⟩, rU2', rW2') from rfl] at hnifs2
+  have hfold2 := Vesta.isSatRelaxed_fold hPed2 pp.shapeSecondary hvp.sat_rU2 hvp.sat_l_u2 blinding.rT2 r2
   have hrU2'_cyc : rU2'.toCycleInstance =
       primaryNIFSFold pp.digest.primary snark.rU2.toCycleInstance snark.l_u2.toCycleInstance commT2.toCurvePoint := by
     have hc := hnifs2.2.2.2.2.2.2.2; rwa [hnumPub2] at hc
@@ -1119,21 +1134,24 @@ theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
     U2 := snark.rU2.toCycleInstance, u2 := snark.l_u2.toCycleInstance,
     commT2 := commT2.toCurvePoint, ri := snark.ri1, rNext := blinding.rNext1 }
   have hikV_ne : VestaFp.ofNat k ≠ (0 : VestaFp) := fp_ofNat_ne_zero (F := VestaFp) hk_pos hk_lt_q
+  have hadv1_u : adv1.U2.u.toNat + 2 ^ 128 < Pasta.p := by
+    change (VestaFp.ofNat snark.rU2.u.toNat).toNat + 2 ^ 128 < Pasta.p
+    have hu_lt_q : snark.rU2.u.toNat < Pasta.q :=
+      lt_trans (FieldModel.toNat_lt (F := PallasFp) snark.rU2.u) (by decide : Pasta.p < Pasta.q)
+    rw [VestaFp.toNat_natCast, Nat.mod_eq_of_lt hu_lt_q]
+    have hnw2' : snark.rU2.u.toNat + 2 ^ 128 < min Pasta.p Pasta.q := hNoWrap2
+    have := Nat.min_le_left Pasta.p Pasta.q; omega
   have hadv1 : exactPrimaryAdvice step adv1 zNextEval #v[h1Out, secFwd] := by
     refine ⟨fun h0 => absurd h0 hikV_ne, fun _ => ?_,
-      Vesta.cycleRunningValid_toCycleInstanceWith hinv.rU2_commW_onCurve hinv.rU2_commE_onCurve,
+      Vesta.cycleRunningValid_toCycleInstanceWith hvp.rU2_commW_onCurve hvp.rU2_commE_onCurve,
       fun j hj => (Vesta.toCycleInstanceWith_relaxed_x_canonical snark.rU2 j hj).2,
-      ⟨Vesta.onCurve_toCurvePoint hinv.l_u2_commW_onCurve, Vesta.onCurve_toCurvePoint hcommT2_on⟩,
+      hadv1_u,
+      ⟨Vesta.onCurve_toCurvePoint hvp.l_u2_commW_onCurve, Vesta.onCurve_toCurvePoint hcommT2_on⟩,
       fun j hj => Vesta.toCycleInstanceWith_r1cs_x_canonical snark.l_u2 j hj,
       hzNextEq.symm ▸ hExact, ?_, ?_⟩
     · simp only [adv1, Vesta.R1CSInstance.toCycleInstance, Vesta.R1CSInstance.toCycleInstanceWith,
-        Vector.getElem_ofFn, hinv.z0_eq]
-      have h0eq : snark.l_u2.x.getD 0 PallasFp.zero =
-          PallasFp.ofNat (ivcHashPrimary pp.digest.primary k z0 snark.zi snark.rU2.toCycleInstance snark.ri1).toNat :=
-        hinv.hash_primary
-      have hlt250 : (ivcHashPrimary pp.digest.primary k z0 snark.zi snark.rU2.toCycleInstance snark.ri1).toNat < 2 ^ novaHashBits :=
-        (primaryIVCHashOut_props pp.digest.primary (VestaFp.ofNat k) z0 snark.zi snark.rU2.toCycleInstance snark.ri1).2.2
-      rw [h0eq, PallasFp.toNat_natCast, Nat.mod_eq_of_lt (lt_trans hlt250 two_pow_250_lt_p)]
+        Vector.getElem_ofFn, hvp.z0_eq]
+      rw [show (snark.l_u2.x.getD 0 PallasFp.zero).toNat = _ from hvp.hash_primary]
       exact (ivcStateHash_hLimbs_eq (F := VestaFp) (by omega) Vesta.poseidonT3Params two_pow_250_lt_q _).symm
     · simp only [adv1, primaryNextU2, hikV_ne, ↓reduceIte,
         show VestaFp.ofNat k + 1 = VestaFp.ofNat (k + 1) from fp_ofNat_add_one (F := VestaFp) k,
@@ -1148,7 +1166,7 @@ theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
   set w1 : R1CSWitness VestaFp := ⟨W1, blinding.rW1⟩
   set u1 := Pallas.commitWitness pp.ckPrimary w1 pub1
   obtain ⟨_, ⟨_, hrW1_sz, hrE1_sz, hrX1_sz, _⟩, _, _⟩ :=
-    (Pallas.isSatRelaxed_eq_true_iff hPed1 pp.shapePrimary snark.rU1 snark.rW1).mp hinv.sat_rU1
+    (Pallas.isSatRelaxed_eq_true_iff hPed1 pp.shapePrimary snark.rU1 snark.rW1).mp hvp.sat_rU1
   -- 3. Fused Primary sat + cross-term + commitment + NIFS fold on Pallas
   set z1 := R1CSShape.assembleRelaxed snark.rW1.W snark.rU1.u snark.rU1.x
   set z2 := R1CSShape.assemble W1 pub1
@@ -1164,10 +1182,8 @@ theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
   have hCT1_eq : Pallas.commitT pp.shapePrimary pp.ckPrimary snark.rU1 snark.rW1 u1 w1 blinding.rT1 = (T1, commT1) := by
     have hspec := Pallas.commitT_eq_spec hPed1 pp.shapePrimary snark.rU1 snark.rW1 u1 w1 blinding.rT1 hCons1
     exact Prod.ext (hspec.1.trans hCTSat.1.symm) (by rw [hspec.2, hspec.1.trans hCTSat.1.symm])
-  have haddK : k * 2 ^ nifsChallBits + 2 ^ nifsChallBits = (k + 1) * 2 ^ nifsChallBits := by simp [Nat.succ_mul]
-  have hnoWrap1 : snark.rU1.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q := by have := hinv.rU1_u_lt; omega
   have hnifs1 := Pallas.NIFS.prove_verify_complete hPed1 pp.digest.secondary pp.shapePrimary
-    hinv.sat_rU1 hu1_sat hnoWrap1 blinding.rT1
+    hvp.sat_rU1 hu1_sat hNoWrap1 blinding.rT1
   set r1 := Pallas.NIFS.challenge pp.digest.secondary snark.rU1 u1 commT1
   set rU1' := snark.rU1.fold u1 commT1 r1
   set rW1' := snark.rW1.fold w1 T1 blinding.rT1 r1
@@ -1191,10 +1207,17 @@ theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
   have hpub2_0_toNat : (PallasFp.ofNat h1Out.toNat).toNat = h1Out.toNat := by
     rw [PallasFp.toNat_natCast, Nat.mod_eq_of_lt (lt_trans hh1Out_lt two_pow_250_lt_p)]
   have hcommT1_on : commT1.isOnCurve = true := hPed1.commitBlindedAffine_isOnCurve T1 blinding.rT1 (hT1_sz ▸ hCons1)
+  have hadv2_u : adv2.U1.u.toNat + 2 ^ 128 < Pasta.p := by
+    change (PallasFp.ofNat snark.rU1.u.toNat).toNat + 2 ^ 128 < Pasta.p
+    have hnw1' : snark.rU1.u.toNat + 2 ^ 128 < min Pasta.p Pasta.q := hNoWrap1
+    have := Nat.min_le_left Pasta.p Pasta.q
+    have hlt1 : snark.rU1.u.toNat < Pasta.p := by omega
+    rw [PallasFp.toNat_natCast, Nat.mod_eq_of_lt hlt1]; omega
   have hadv2 : secondaryAugmentedAdvice adv2 #v[PallasFp.ofNat h1Out.toNat, h2Out] := by
     refine ⟨fun h0 => absurd h0 hikP_ne, fun _ => ?_,
-      Pallas.cycleRunningValid_toCycleInstanceWith hinv.rU1_commW_onCurve hinv.rU1_commE_onCurve,
+      Pallas.cycleRunningValid_toCycleInstanceWith hvp.rU1_commW_onCurve hvp.rU1_commE_onCurve,
       fun j hj => (Pallas.toCycleInstanceWith_relaxed_x_canonical snark.rU1 j hj).2,
+      hadv2_u,
       ⟨Pallas.onCurve_toCurvePoint hu1_onW, Pallas.onCurve_toCurvePoint hcommT1_on⟩,
       fun j hj => Pallas.toCycleInstanceWith_r1cs_x_canonical u1 j hj,
       ⟨by change (PallasFp.ofNat h1Out.toNat).toNat < 2 ^ novaHashBits; rw [hpub2_0_toNat]; exact hh1Out_lt, ?_⟩, ?_⟩
@@ -1202,7 +1225,7 @@ theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
       rw [pallas_commitWitness_toCycleInstance_x _ _ _ 1 (by omega), encodePub_vec2_getD1]
       change natToLimbs (F := PallasFp) 4 64 (VestaFp.ofNat (snark.l_u2.x.getD 1 PallasFp.zero).toNat).toNat = _
       have hsecEq : snark.l_u2.x.getD 1 PallasFp.zero =
-          ivcHashSecondary pp.digest.secondary k snark.rU1.toCycleInstance snark.ri2 := hinv.hash_secondary
+          ivcHashSecondary pp.digest.secondary k snark.rU1.toCycleInstance snark.ri2 := hvp.hash_secondary
       have hltP : (ivcHashSecondary pp.digest.secondary k snark.rU1.toCycleInstance snark.ri2).toNat < Pasta.q :=
         lt_trans (FieldModel.toNat_lt (F := PallasFp) _) pasta_p_lt_vesta_modulus
       rw [hsecEq, VestaFp.toNat_natCast, Nat.mod_eq_of_lt hltP]
@@ -1219,30 +1242,104 @@ theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
   set W2 := pp.compiledSecondary.witgen adv2 pub2
   set l_w2 : R1CSWitness PallasFp := ⟨W2, blinding.rW2⟩
   set l_u2 := Vesta.commitWitness pp.ckSecondary l_w2 pub2
+  have hrU1'_u_lt : rU1'.u.toNat < snark.rU1.u.toNat + 2 ^ nifsChallBits := by
+    rw [hnifs1.2.2.2.2.2.1]; exact Nat.add_lt_add_left (Pallas.NIFS.challenge_lt ..) _
+  have hrU2'_u_lt : rU2'.u.toNat < snark.rU2.u.toNat + 2 ^ nifsChallBits := by
+    rw [hnifs2.2.2.2.2.2.1]; exact Nat.add_lt_add_left (Vesta.NIFS.challenge_lt ..) _
+  have hrU1'_p : rU1'.u.toNat < Pasta.p :=
+    lt_of_lt_of_le (lt_trans hrU1'_u_lt hNoWrap1) (Nat.min_le_left _ _)
+  have hh1_exact : l_u2.x.getD 0 0 =
+      PallasFp.ofNat (ivcHashPrimary pp.digest.primary (k + 1) z0 zNextEval rU2'.toCycleInstance blinding.rNext1).toNat := by
+    rw [← hvp.z0_eq]; exact encodePub_vec2_getD0 _ _
+  have hh1_nat : (l_u2.x.getD 0 0).toNat =
+      (ivcHashPrimary pp.digest.primary (k + 1) z0 zNextEval rU2'.toCycleInstance blinding.rNext1).toNat := by
+    rw [hh1_exact, PallasFp.toNat_natCast]
+    exact Nat.mod_eq_of_lt (lt_trans (primaryIVCHashOut_props ..).2.2 two_pow_250_lt_p)
   refine ⟨{ rU1 := rU1', rW1 := rW1', rU2 := rU2', rW2 := rW2', l_u2, l_w2,
             z0 := snark.z0, zi := zNextEval, i := k + 1, ri1 := blinding.rNext1, ri2 := blinding.rNext2 },
-    ?_, hzNextEq, ?_⟩
-  · have hsi := hinv.step_eq
+    ?_, hzNextEq, ?_, hrU1'_u_lt, hrU2'_u_lt, hh1_exact, hzNextEq.symm ▸ hPost⟩
+  · have hsi := hvp.step_eq
     have hev := proveStep_recursive_eval pp snark userAdvice blinding (hsi ▸ hk_pos) (hsi ▸ hNoWrapNext)
       T2 commT2 hfold2.1 rU2' hfold2.2.1 rW2' hfold2.2.2.1
       hwf1 pub1 W1 (by rw [hsi]) (by rw [hsi]) hW1_sz hpub1_sz hrW1_sz hrE1_sz hrX1_sz
       T1 (Prod.ext rfl hok1) commT1 hcommT1_chk u1 hu1_chk rU1' hFoldU1_chk rW1' hFoldW1_chk
       pub2 W2 (by rw [hsi]) (by rw [hsi]) hok2 l_u2 hl_u2_chk
     rwa [hsi] at hev
-  · refine ⟨by omega, rfl, hinv.z0_eq, hNoWrapNext, ?_, ?_,
-      hnumPub1 ▸ hnifs1.2.2.2.2.2.2.1, hnumPub2 ▸ hnifs2.2.2.2.2.2.2.1, encodePub_vec2_size _ _,
+  · exact ⟨by omega, hNoWrapNext, rfl, hvp.z0_eq, encodePub_vec2_size _ _,
+      hnumPub1 ▸ hnifs1.2.2.2.2.2.2.1, hnumPub2 ▸ hnifs2.2.2.2.2.2.2.1, hrU1'_p,
       hnifs1.2.2.2.1, hnifs1.2.2.2.2.1, hnifs2.2.2.2.1, hnifs2.2.2.2.2.1, hl_u2_on,
-      by rw [← hinv.z0_eq]; exact encodePub_vec2_getD0 _ _, encodePub_vec2_getD1 _ _,
-      hnifs1.2.2.1, hfold2.2.2.2, hl_u2_sat,
-      StepChain.succ hinv.chain (show stepSpec.post snark.zi zNextEval from hzNextEq.symm ▸ hPost)⟩
-    · dsimp only
-      have hrU1'_u : rU1'.u.toNat = snark.rU1.u.toNat + r1.toNat := hnifs1.2.2.2.2.2.1
-      have : r1.toNat < 2 ^ nifsChallBits := Pallas.NIFS.challenge_lt ..
-      have := hinv.rU1_u_lt; omega
-    · dsimp only
-      have hrU2'_u : rU2'.u.toNat = snark.rU2.u.toNat + r2.toNat := hnifs2.2.2.2.2.2.1
-      have : r2.toNat < 2 ^ nifsChallBits := Vesta.NIFS.challenge_lt ..
-      have := hinv.rU2_u_le; simp only [Nat.add_sub_cancel]; omega
+      hh1_nat, encodePub_vec2_getD1 _ _, hnifs1.2.2.1, hfold2.2.2.2, hl_u2_sat⟩
+
+/-- **Incremental recursive-step completeness from `RecursiveSNARK.verify = .ok zi`** (`S5` / `Finding 12`):
+any accepted `RecursiveSNARK` at step `k` with single-step no-wrap slack on `rU1.u`, `rU2.u`, and
+`(k + 1) * 2 ^ 128 < min(Pasta.p, Pasta.q)` extends cleanly via `RecursiveSNARK.step` to an
+accepted `RecursiveSNARK` at step `k + 1`. -/
+theorem step_complete_of_verify_exact {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (hPed1 : Pallas.PedersenHomomorphic pp.ckPrimary)
+    (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary)
+    {z0 zi zNext : Vector VestaFp arity} {k : Nat} {snark : RecursiveSNARK arity}
+    (hver : RecursiveSNARK.verify pp snark k z0 = .ok zi)
+    (hNoWrap1 : snark.rU1.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (hNoWrap2 : snark.rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (hNoWrapNext : (k + 1) * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (userAdvice : UserH) (hPre : stepSpec.pre zi)
+    (hExact : ExactHonestStep step userAdvice zi zNext)
+    (blinding : BlindingSchedule := {}) :
+    ∃ snark' : RecursiveSNARK arity,
+      RecursiveSNARK.step pp snark userAdvice blinding = .ok snark' ∧
+      snark'.zi = zNext ∧
+      RecursiveSNARK.verify pp snark' (k + 1) z0 = .ok zNext ∧
+      RecursiveSNARK.verifyChecked pp snark' (k + 1) z0 = .ok zNext := by
+  obtain ⟨hvp, rfl⟩ := (RecursiveSNARK.verify_eq_ok_iff ..).mp hver
+  obtain ⟨snark', hok, hzi', hvp', _, _, _, _⟩ := step_of_verify_exact hComp hStep hPed1 hPed2
+    hvp hNoWrap1 hNoWrap2 hNoWrapNext userAdvice hPre hExact blinding
+  exact ⟨snark', hok, hzi',
+    (RecursiveSNARK.verify_eq_ok_iff ..).mpr ⟨hvp', hzi'.symm⟩,
+    (RecursiveSNARK.verifyChecked_eq_ok_iff ..).mpr ⟨hComp.valid, hvp', hzi'.symm⟩⟩
+
+/-- **Recursive-step (`k → k + 1`) completeness of `RecursiveSNARK.step` / `proveStep` under
+`ExactHonestStep`** (`D78`, without requiring `StepDeterministic`): given `IVCInvariant` at step
+`k ≥ 1`, `(k + 1) * 2 ^ 128 < min(Pasta.p, Pasta.q)`, `stepSpec.pre snark.zi`, and
+`ExactHonestStep step userAdvice snark.zi zNext`, `RecursiveSNARK.step` succeeds and produces
+`snark'` with `snark'.zi = zNext` satisfying `IVCInvariant` at step `k + 1`. -/
+theorem step_complete_exact {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (hPed1 : Pallas.PedersenHomomorphic pp.ckPrimary)
+    (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary)
+    {z0 zNext : Vector VestaFp arity} {k : Nat} {snark : RecursiveSNARK arity}
+    (hinv : IVCInvariant stepSpec pp z0 k snark)
+    (hNoWrapNext : (k + 1) * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (userAdvice : UserH) (hPre : stepSpec.pre snark.zi)
+    (hExact : ExactHonestStep step userAdvice snark.zi zNext)
+    (blinding : BlindingSchedule := {}) :
+    ∃ snark' : RecursiveSNARK arity,
+      RecursiveSNARK.step pp snark userAdvice blinding = .ok snark' ∧
+      snark'.zi = zNext ∧
+      IVCInvariant stepSpec pp z0 (k + 1) snark' := by
+  have ⟨_, _, hver, _⟩ := hinv.verify_ok hComp.valid
+  obtain ⟨hvp, _⟩ := (RecursiveSNARK.verify_eq_ok_iff ..).mp hver
+  have haddK : k * 2 ^ nifsChallBits + 2 ^ nifsChallBits = (k + 1) * 2 ^ nifsChallBits := by simp [Nat.succ_mul]
+  have hsubK : (k - 1) * 2 ^ nifsChallBits + 2 ^ nifsChallBits = k * 2 ^ nifsChallBits := by
+    have := hinv.step_pos; cases k with | zero => omega | succ m => simp [Nat.succ_mul]
+  have hnoWrap1 : snark.rU1.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q := by have := hinv.rU1_u_lt; omega
+  have hnoWrap2 : snark.rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q := by
+    have := hinv.rU2_u_le; have := hinv.noWrap_k; omega
+  obtain ⟨snark', hok, hzi', hvp', hu1', hu2', hh1', hpost'⟩ := step_of_verify_exact hComp hStep hPed1 hPed2
+    hvp hnoWrap1 hnoWrap2 hNoWrapNext userAdvice hPre hExact blinding
+  refine ⟨snark', hok, hzi', ⟨hvp'.step_pos, hvp'.step_eq, hvp'.z0_eq, hvp'.noWrap,
+    ?_, ?_, hvp'.rU1_x_size, hvp'.rU2_x_size, hvp'.l_u2_x_size,
+    hvp'.rU1_commW_onCurve, hvp'.rU1_commE_onCurve, hvp'.rU2_commW_onCurve, hvp'.rU2_commE_onCurve,
+    hvp'.l_u2_commW_onCurve, hh1', hvp'.hash_secondary, hvp'.sat_rU1, hvp'.sat_rU2, hvp'.sat_l_u2,
+    StepChain.succ hinv.chain hpost'⟩⟩
+  · have := hinv.rU1_u_lt; omega
+  · have := hinv.rU2_u_le; simp only [Nat.add_sub_cancel]; omega
 
 /-- **Recursive-step (`k → k + 1`) completeness of `RecursiveSNARK.step` / `proveStep`**:
 given `IVCInvariant` at step `k ≥ 1`, `(k + 1) * 2 ^ 128 < min(Pasta.p, Pasta.q)`, and valid step
@@ -1388,70 +1485,290 @@ def PrimaryHashCollision {arity : Nat} (a b : IVCStateHashInput arity 2 4 VestaF
 def SecondaryHashCollision (a b : IVCStateHashInput 0 2 4 PallasFp) : Prop :=
   a ≠ b ∧ secondaryIVCHashVal a = secondaryIVCHashVal b
 
-/-- Abstract single-step NIFS witness extractor for `PublicParams` (modeling Fiat-Shamir
-3-challenge rewinding whose algebraic extraction core is proved in
-`BellaNova.Nova.{Pallas,Vesta}.extract_of_three_challenges`). -/
-structure NIFSExtractor {arity : Nat} {UserH : Type} (pp : PublicParams arity UserH) where
-  extractPrimary :
-    ∀ (rU1 : Pallas.RelaxedR1CSInstance) (rW1 : RelaxedR1CSWitness VestaFp)
-      (U1 : CycleRelaxedR1CSInstance 2 4 PallasFp) (u1 : CycleR1CSInstance 2 4 PallasFp)
-      (commT1 : CurvePoint PallasFp),
-      Pallas.isSatRelaxed pp.shapePrimary pp.ckPrimary rU1 rW1 = true →
-      onCurve BellaNova.Pallas.b u1.commW → onCurve BellaNova.Pallas.b commT1 →
-      (∀ j (hj : j < 2), limbsBounded 64 u1.x[j] ∧ limbsToNat 64 u1.x[j] < Pasta.q) →
-      (CycleRunningValid BellaNova.Pallas.b 64 U1 →
-        rU1.toCycleInstance = secondaryNIFSFold pp.digest.secondary U1 u1 commT1) →
-      { res : Pallas.RelaxedR1CSInstance × RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp //
-        res.1.toCycleInstance = U1 ∧ res.1.commW.isOnCurve = true ∧ res.1.commE.isOnCurve = true ∧
-        res.1.x.size = 2 ∧ res.1.u.toNat < Pasta.p ∧
-        Pallas.isSatRelaxed pp.shapePrimary pp.ckPrimary res.1 res.2.1 = true ∧
-        Pallas.isSat pp.shapePrimary pp.ckPrimary (Pallas.R1CSInstance.ofCycleInstance u1) res.2.2 = true }
-  extractSecondary :
-    ∀ (rU2 : Vesta.RelaxedR1CSInstance) (rW2 : RelaxedR1CSWitness PallasFp)
-      (U2 : CycleRelaxedR1CSInstance 2 4 VestaFp) (u2 : CycleR1CSInstance 2 4 VestaFp)
-      (commT2 : CurvePoint VestaFp),
-      Vesta.isSatRelaxed pp.shapeSecondary pp.ckSecondary rU2 rW2 = true →
-      onCurve BellaNova.Vesta.b u2.commW → onCurve BellaNova.Vesta.b commT2 →
-      (∀ j (hj : j < 2), limbsBounded 64 u2.x[j] ∧ limbsToNat 64 u2.x[j] < Pasta.p) →
-      (CycleRunningValid BellaNova.Vesta.b 64 U2 →
-        rU2.toCycleInstance = primaryNIFSFold pp.digest.primary U2 u2 commT2) →
-      { res : Vesta.RelaxedR1CSInstance × RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp //
-        res.1.toCycleInstance = U2 ∧ res.1.commW.isOnCurve = true ∧ res.1.commE.isOnCurve = true ∧
-        res.1.x.size = 2 ∧
-        Vesta.isSatRelaxed pp.shapeSecondary pp.ckSecondary res.1 res.2.1 = true ∧
-        Vesta.isSat pp.shapeSecondary pp.ckSecondary (Vesta.R1CSInstance.ofCycleInstance u2) res.2.2 = true }
+/-- Total single-step native NIFS witness extractor for `PublicParams`: an opening of both folded
+inputs for **every** accepting fold with a satisfied output.
 
-/-- Scoped single-step padded NIFS witness extractor for `PublicParams` (`AUD-40`):
-exact padded analogue of `NIFSExtractor pp` using length-`shape.ipaKeySize` commitment openings. -/
-structure CompressedNIFSExtractor {arity : Nat} {UserH : Type} (pp : PublicParams arity UserH) where
+This record is an idealisation. An inhabitant would have to open **every** accepting fold whose
+output is satisfied, including folds whose inputs were never opened by anyone; if some accepting
+fold has a satisfiable output and an unsatisfiable input, the record is empty. Nothing in this
+development proves it inhabited, and nothing proves it empty either (that would need such a fold to
+be exhibited for the concrete parameters). Theorems taking it as a hypothesis (`verify_trace_sound`,
+`verify_sound`) are therefore conditional shape lemmas about the deterministic unwinding, not
+security statements, and their decoding of hash preimages uses `AugmentedDecoder.ofChoice`. The
+probabilistic statement uses a `NIFSOpeningOracle` and `unwindIVCPadded_oracle_trace_sound`, where
+a fold that the candidate extractor fails to open is an explicit outcome instead of an
+impossibility. The algebraic core of an actual extractor
+(three accepting challenges) is `BellaNova.Nova.{Pallas,Vesta}.extract_of_three_challenges`. -/
+structure NIFSExtractor {arity : Nat} {UserH : Type} (pp : PublicParams arity UserH) : Type where
   extractPrimary :
-    ∀ (rU1 : Pallas.RelaxedR1CSInstance) (rW1 : RelaxedR1CSWitness VestaFp)
-      (U1 : CycleRelaxedR1CSInstance 2 4 PallasFp) (u1 : CycleR1CSInstance 2 4 PallasFp)
-      (commT1 : CurvePoint PallasFp),
-      Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary rU1 rW1 →
-      onCurve BellaNova.Pallas.b u1.commW → onCurve BellaNova.Pallas.b commT1 →
-      (∀ j (hj : j < 2), limbsBounded 64 u1.x[j] ∧ limbsToNat 64 u1.x[j] < Pasta.q) →
-      (CycleRunningValid BellaNova.Pallas.b 64 U1 →
-        rU1.toCycleInstance = secondaryNIFSFold pp.digest.secondary U1 u1 commT1) →
-      { res : Pallas.RelaxedR1CSInstance × RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp //
-        res.1.toCycleInstance = U1 ∧ res.1.commW.isOnCurve = true ∧ res.1.commE.isOnCurve = true ∧
-        res.1.x.size = 2 ∧ res.1.u.toNat < Pasta.p ∧
-        Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary res.1 res.2.1 ∧
-        Pallas.isSatPadded pp.shapePrimary pp.ckPrimary (Pallas.R1CSInstance.ofCycleInstance u1) res.2.2 }
+    ∀ (U1 : Pallas.RelaxedR1CSInstance) (u1 : Pallas.R1CSInstance)
+      (prf : Pallas.NIFSProof) (rU1 : Pallas.RelaxedR1CSInstance)
+      (rW1 : RelaxedR1CSWitness VestaFp),
+      Pallas.NIFS.VerifyProp pp.digest.secondary U1 u1 prf rU1 →
+      Pallas.isSatRelaxed pp.shapePrimary pp.ckPrimary rU1 rW1 = true →
+      { res : RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp //
+        Pallas.isSatRelaxed pp.shapePrimary pp.ckPrimary U1 res.1 = true ∧
+        Pallas.isSat pp.shapePrimary pp.ckPrimary u1 res.2 = true }
   extractSecondary :
-    ∀ (rU2 : Vesta.RelaxedR1CSInstance) (rW2 : RelaxedR1CSWitness PallasFp)
-      (U2 : CycleRelaxedR1CSInstance 2 4 VestaFp) (u2 : CycleR1CSInstance 2 4 VestaFp)
-      (commT2 : CurvePoint VestaFp),
+    ∀ (U2 : Vesta.RelaxedR1CSInstance) (u2 : Vesta.R1CSInstance)
+      (prf : Vesta.NIFSProof) (rU2 : Vesta.RelaxedR1CSInstance)
+      (rW2 : RelaxedR1CSWitness PallasFp),
+      Vesta.NIFS.VerifyProp pp.digest.primary U2 u2 prf rU2 →
+      Vesta.isSatRelaxed pp.shapeSecondary pp.ckSecondary rU2 rW2 = true →
+      { res : RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp //
+        Vesta.isSatRelaxed pp.shapeSecondary pp.ckSecondary U2 res.1 = true ∧
+        Vesta.isSat pp.shapeSecondary pp.ckSecondary u2 res.2 = true }
+
+/-- Total single-step padded native NIFS witness extractor for `PublicParams` (`AUD-40`): the
+padded analogue of `NIFSExtractor pp` using length-`shape.ipaKeySize` commitment openings. Like
+`NIFSExtractor`, it is an idealisation that is not shown to be inhabited; see `NIFSOpeningOracle`
+for the candidate-extractor form used by the probabilistic statements. -/
+structure CompressedNIFSExtractor {arity : Nat} {UserH : Type} (pp : PublicParams arity UserH) : Type where
+  extractPrimary :
+    ∀ (U1 : Pallas.RelaxedR1CSInstance) (u1 : Pallas.R1CSInstance)
+      (prf : Pallas.NIFSProof) (rU1 : Pallas.RelaxedR1CSInstance)
+      (rW1 : RelaxedR1CSWitness VestaFp),
+      Pallas.NIFS.VerifyProp pp.digest.secondary U1 u1 prf rU1 →
+      Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary rU1 rW1 →
+      { res : RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp //
+        Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary U1 res.1 ∧
+        Pallas.isSatPadded pp.shapePrimary pp.ckPrimary u1 res.2 }
+  extractSecondary :
+    ∀ (U2 : Vesta.RelaxedR1CSInstance) (u2 : Vesta.R1CSInstance)
+      (prf : Vesta.NIFSProof) (rU2 : Vesta.RelaxedR1CSInstance)
+      (rW2 : RelaxedR1CSWitness PallasFp),
+      Vesta.NIFS.VerifyProp pp.digest.primary U2 u2 prf rU2 →
       Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary rU2 rW2 →
-      onCurve BellaNova.Vesta.b u2.commW → onCurve BellaNova.Vesta.b commT2 →
-      (∀ j (hj : j < 2), limbsBounded 64 u2.x[j] ∧ limbsToNat 64 u2.x[j] < Pasta.p) →
-      (CycleRunningValid BellaNova.Vesta.b 64 U2 →
-        rU2.toCycleInstance = primaryNIFSFold pp.digest.primary U2 u2 commT2) →
-      { res : Vesta.RelaxedR1CSInstance × RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp //
-        res.1.toCycleInstance = U2 ∧ res.1.commW.isOnCurve = true ∧ res.1.commE.isOnCurve = true ∧
-        res.1.x.size = 2 ∧
-        Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary res.1 res.2.1 ∧
-        Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary (Vesta.R1CSInstance.ofCycleInstance u2) res.2.2 }
+      { res : RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp //
+        Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary U2 res.1 ∧
+        Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary u2 res.2 }
+
+/-- A Pallas-side NIFS knowledge claim: the native `Pallas.NIFS` verifier folded `(U1, u1)` under
+`prf` into `rU1`, and `rW1` is a candidate opening of the folded instance `rU1`. -/
+structure PallasFoldClaim where
+  U1 : Pallas.RelaxedR1CSInstance
+  u1 : Pallas.R1CSInstance
+  prf : Pallas.NIFSProof
+  rU1 : Pallas.RelaxedR1CSInstance
+  rW1 : RelaxedR1CSWitness VestaFp
+
+/-- A Vesta-side NIFS knowledge claim (mirror of `PallasFoldClaim`). -/
+structure VestaFoldClaim where
+  U2 : Vesta.RelaxedR1CSInstance
+  u2 : Vesta.R1CSInstance
+  prf : Vesta.NIFSProof
+  rU2 : Vesta.RelaxedR1CSInstance
+  rW2 : RelaxedR1CSWitness PallasFp
+
+/-- A *candidate* NIFS opening extractor: two arbitrary partial functions proposing openings of the
+two folded inputs of a claim. Nothing is assumed about it: IVC unwinding against a
+`NIFSOpeningOracle` (`unwindIVCPadded_oracle_trace_sound`) either succeeds, exhibits a hash
+collision, or names the exact claim that holds but that the oracle failed to open. Unlike the
+total records `NIFSExtractor` / `CompressedNIFSExtractor` (which demand an opening for **every**
+accepting fold), a `NIFSOpeningOracle` carries no proof obligation, so the type is inhabited. -/
+structure NIFSOpeningOracle where
+  pallas : PallasFoldClaim → Option (RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp)
+  vesta : VestaFoldClaim → Option (RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp)
+
+/-- The padded Pallas NIFS claim holds: the native verifier accepts (`Pallas.NIFS.VerifyProp`) and
+`rW1` is a padded satisfying opening of the folded instance. -/
+def PallasFoldClaim.HoldsPadded {arity : Nat} {UserH : Type} (pp : PublicParams arity UserH)
+    (c : PallasFoldClaim) : Prop :=
+  Pallas.NIFS.VerifyProp pp.digest.secondary c.U1 c.u1 c.prf c.rU1 ∧
+  Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary c.rU1 c.rW1
+
+/-- `res?` is a valid padded opening of both folded inputs `(U1, u1)` of the claim. -/
+def PallasFoldClaim.OpenedPadded {arity : Nat} {UserH : Type} (pp : PublicParams arity UserH)
+    (c : PallasFoldClaim) (res? : Option (RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp)) : Prop :=
+  ∃ res, res? = some res ∧
+    Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary c.U1 res.1 ∧
+    Pallas.isSatPadded pp.shapePrimary pp.ckPrimary c.u1 res.2
+
+/-- The padded Vesta NIFS claim holds (mirror of `PallasFoldClaim.HoldsPadded`). -/
+def VestaFoldClaim.HoldsPadded {arity : Nat} {UserH : Type} (pp : PublicParams arity UserH)
+    (c : VestaFoldClaim) : Prop :=
+  Vesta.NIFS.VerifyProp pp.digest.primary c.U2 c.u2 c.prf c.rU2 ∧
+  Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary c.rU2 c.rW2
+
+/-- `res?` is a valid padded opening of both folded inputs `(U2, u2)` of the claim. -/
+def VestaFoldClaim.OpenedPadded {arity : Nat} {UserH : Type} (pp : PublicParams arity UserH)
+    (c : VestaFoldClaim) (res? : Option (RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp)) : Prop :=
+  ∃ res, res? = some res ∧
+    Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary c.U2 res.1 ∧
+    Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary c.u2 res.2
+
+/-- Per-step extracted R1CS witness bundle for cycle `j + 1` (`1 ≤ j + 1 ≤ numSteps`) of a Nova IVC
+execution: stores the intermediate state transition `zIn ↦ zOut`, the satisfying Primary
+augmented-circuit witness `(w1, x1)` (with outgoing hash metadata `(U2Next, rNext1)`), and the
+satisfying Secondary augmented-circuit witness `(w2, x2)` (with outgoing hash metadata
+`(U1Next, rNext2)`). -/
+structure StepWitnessEntry (arity : Nat) where
+  zIn : Vector VestaFp arity
+  zOut : Vector VestaFp arity
+  w1 : Array VestaFp
+  x1 : Array VestaFp
+  U2Next : CycleRelaxedR1CSInstance 2 4 VestaFp
+  rNext1 : VestaFp
+  w2 : Array PallasFp
+  x2 : Array PallasFp
+  U1Next : CycleRelaxedR1CSInstance 2 4 PallasFp
+  rNext2 : PallasFp
+
+/-- Full extracted witness trace across `numSteps` Nova IVC steps (`G1` / `Finding 5`). -/
+structure StepWitnessTrace (arity numSteps : Nat) where
+  states : Vector (Vector VestaFp arity) (numSteps + 1)
+  entries : Vector (StepWitnessEntry arity) numSteps
+
+/-- Conditional validity of a `StepWitnessTrace` before propagating `stepSpec.pre` from `z0`. -/
+def PreValidStepWitnessTrace {arity : Nat} {UserH : Type}
+    (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity))
+    (pp : PublicParams arity UserH)
+    (z0 zi : Vector VestaFp arity) {numSteps : Nat}
+    (trace : StepWitnessTrace arity numSteps) : Prop :=
+  trace.states[0] = z0 ∧
+  trace.states[numSteps] = zi ∧
+  ∀ (j : Nat) (hj : j < numSteps),
+    let e := trace.entries[j]
+    e.zIn = trace.states[j] ∧
+    e.zOut = trace.states[j + 1] ∧
+    (stepSpec.pre e.zIn → stepSpec.post e.zIn e.zOut) ∧
+    pp.shapePrimary.SatConstraints e.w1 e.x1 ∧
+    e.x1.getD 0 0 =
+      ivcHashPrimary pp.digest.primary (j + 1) z0 e.zOut e.U2Next e.rNext1 ∧
+    pp.shapeSecondary.SatConstraints e.w2 e.x2 ∧
+    e.x2.getD 1 0 =
+      ivcHashSecondary pp.digest.secondary (j + 1) e.U1Next e.rNext2
+
+/-- Full validity of an extracted `StepWitnessTrace`: checks endpoints `(z0, zi)`, `stepSpec.pre`
+and `stepSpec.post` at every step, and Primary/Secondary augmented R1CS constraint satisfaction
+explicitly bound to `(j + 1, z0, e.zOut)` via `ivcHashPrimary` / `ivcHashSecondary`.
+
+What the trace does **not** state: the R1CS witness `(e.w1, e.x1)` is tied to `e.zOut` by the
+output hash and to `e.zIn` only through the conjuncts `stepSpec.pre e.zIn` and
+`stepSpec.post e.zIn e.zOut`. No conjunct says which wires of `e.w1` hold `e.zIn` or the step
+circuit's advice, so the trace is a proof that each transition satisfies the step relation
+together with satisfied augmented instances for it, not a decoded per-step advice. Extracting the
+application-level advice needs a wire decoder exported by the augmented-circuit soundness theorem
+(`docs/open-questions.md`, `Q2`). -/
+def ValidStepWitnessTrace {arity : Nat} {UserH : Type}
+    (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity))
+    (pp : PublicParams arity UserH)
+    (z0 zi : Vector VestaFp arity) {numSteps : Nat}
+    (trace : StepWitnessTrace arity numSteps) : Prop :=
+  trace.states[0] = z0 ∧
+  trace.states[numSteps] = zi ∧
+  ∀ (j : Nat) (hj : j < numSteps),
+    let e := trace.entries[j]
+    e.zIn = trace.states[j] ∧
+    e.zOut = trace.states[j + 1] ∧
+    stepSpec.pre e.zIn ∧
+    stepSpec.post e.zIn e.zOut ∧
+    pp.shapePrimary.SatConstraints e.w1 e.x1 ∧
+    e.x1.getD 0 0 =
+      ivcHashPrimary pp.digest.primary (j + 1) z0 e.zOut e.U2Next e.rNext1 ∧
+    pp.shapeSecondary.SatConstraints e.w2 e.x2 ∧
+    e.x2.getD 1 0 =
+      ivcHashSecondary pp.digest.secondary (j + 1) e.U1Next e.rNext2
+
+theorem PreValidStepWitnessTrace.toValid {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    {z0 zi : Vector VestaFp arity} {numSteps : Nat}
+    {trace : StepWitnessTrace arity numSteps}
+    (hpre : PreValidStepWitnessTrace stepSpec pp z0 zi trace)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    ValidStepWitnessTrace stepSpec pp z0 zi trace := by
+  obtain ⟨hz0, hzi, hsteps⟩ := hpre
+  have hStatePre : ∀ (k : Nat) (hk : k ≤ numSteps), stepSpec.pre trace.states[k] := by
+    intro k; induction k with
+    | zero => intro _; rwa [hz0]
+    | succ k ih =>
+      intro hk
+      have hkLt : k < numSteps := hk
+      have hPrev := ih (Nat.le_of_succ_le hk)
+      obtain ⟨hzIn, hzOut, hImp, _⟩ := hsteps k hkLt
+      have hPostK : stepSpec.post trace.states[k] trace.states[k + 1] := by
+        rw [← hzIn, ← hzOut]; exact hImp (hzIn ▸ hPrev)
+      exact hPrePres _ _ hPrev hPostK
+  refine ⟨hz0, hzi, fun j hj => ?_⟩
+  obtain ⟨hzIn, hzOut, hImp, hSat1, hh1, hSat2, hh2⟩ := hsteps j hj
+  have hpj : stepSpec.pre (trace.entries[j]).zIn := hzIn.symm ▸ hStatePre j (Nat.le_of_lt hj)
+  exact ⟨hzIn, hzOut, hpj, hImp hpj, hSat1, hh1, hSat2, hh2⟩
+
+private theorem preValid_base {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH} {z0 zi : Vector VestaFp arity}
+    {e : StepWitnessEntry arity}
+    (hzIn : e.zIn = z0) (hzOut : e.zOut = zi)
+    (hImp : stepSpec.pre e.zIn → stepSpec.post e.zIn e.zOut)
+    (hSat1 : pp.shapePrimary.SatConstraints e.w1 e.x1)
+    (hh1 : e.x1.getD 0 0 = ivcHashPrimary pp.digest.primary 1 z0 e.zOut e.U2Next e.rNext1)
+    (hSat2 : pp.shapeSecondary.SatConstraints e.w2 e.x2)
+    (hh2 : e.x2.getD 1 0 = ivcHashSecondary pp.digest.secondary 1 e.U1Next e.rNext2) :
+    PreValidStepWitnessTrace stepSpec pp z0 zi ⟨#v[z0, zi], #v[e]⟩ := by
+  refine ⟨rfl, rfl, fun j hj => ?_⟩
+  have hj0 : j = 0 := by omega
+  subst hj0
+  have he0 : (#v[e] : Vector (StepWitnessEntry arity) 1)[0] = e := rfl
+  have hs0 : (#v[z0, zi] : Vector (Vector VestaFp arity) 2)[0] = z0 := rfl
+  have hs1 : (#v[z0, zi] : Vector (Vector VestaFp arity) 2)[1] = zi := rfl
+  dsimp only; rw [he0, hs0, hs1]
+  exact ⟨hzIn, hzOut, hImp, hSat1, hh1, hSat2, hh2⟩
+
+private theorem preValid_snoc {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH} {z0 ziP zi : Vector VestaFp arity} {k : Nat}
+    {prev : StepWitnessTrace arity k} {e : StepWitnessEntry arity}
+    (hPrev : PreValidStepWitnessTrace stepSpec pp z0 ziP prev)
+    (hzIn : e.zIn = ziP) (hzOut : e.zOut = zi)
+    (hImp : stepSpec.pre e.zIn → stepSpec.post e.zIn e.zOut)
+    (hSat1 : pp.shapePrimary.SatConstraints e.w1 e.x1)
+    (hh1 : e.x1.getD 0 0 = ivcHashPrimary pp.digest.primary (k + 1) z0 e.zOut e.U2Next e.rNext1)
+    (hSat2 : pp.shapeSecondary.SatConstraints e.w2 e.x2)
+    (hh2 : e.x2.getD 1 0 = ivcHashSecondary pp.digest.secondary (k + 1) e.U1Next e.rNext2) :
+    PreValidStepWitnessTrace stepSpec pp z0 zi ⟨prev.states.push zi, prev.entries.push e⟩ := by
+  obtain ⟨h0, hLast, hSteps⟩ := hPrev
+  refine ⟨by rw [Vector.getElem_push_lt (by omega)]; exact h0, Vector.getElem_push_eq, fun j hj => ?_⟩
+  dsimp only
+  rcases Nat.lt_succ_iff_lt_or_eq.mp hj with hjLt | rfl
+  · rw [Vector.getElem_push_lt hjLt, Vector.getElem_push_lt (by omega), Vector.getElem_push_lt (by omega)]
+    exact hSteps j hjLt
+  · rw [Vector.getElem_push_eq, Vector.getElem_push_lt (by omega), Vector.getElem_push_eq]
+    exact ⟨hzIn.trans hLast.symm, hzOut, hImp, hSat1, hh1, hSat2, hh2⟩
+
+/-- Every `ValidStepWitnessTrace` projects deterministically to `StepChain stepSpec.post numSteps z0 zi`. -/
+theorem ValidStepWitnessTrace.toStepChain {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    {z0 zi : Vector VestaFp arity} {numSteps : Nat}
+    {trace : StepWitnessTrace arity numSteps}
+    (hvalid : ValidStepWitnessTrace stepSpec pp z0 zi trace) :
+    StepChain stepSpec.post numSteps z0 zi := by
+  obtain ⟨hz0, hzi, hsteps⟩ := hvalid
+  have hChain : ∀ (k : Nat) (hk : k ≤ numSteps), StepChain stepSpec.post k z0 trace.states[k] := by
+    intro k; induction k with
+    | zero => intro _; rw [hz0]; exact StepChain.zero z0
+    | succ k ih =>
+      intro hk
+      obtain ⟨hzIn, hzOut, _, hPost, _⟩ := hsteps k hk
+      exact StepChain.succ (ih (Nat.le_of_succ_le hk)) (hzIn ▸ hzOut ▸ hPost)
+  exact hzi ▸ hChain numSteps (Nat.le_refl _)
+
+/-- Constructive witness-trace outcome of unwinding an accepting `numSteps`-step `RecursiveSNARK`
+or `CompressedSNARK`. -/
+inductive TraceSoundnessOutcome {arity : Nat} {UserH : Type}
+    (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity))
+    (pp : PublicParams arity UserH)
+    (numSteps : Nat) (z0 zi : Vector VestaFp arity) : Type where
+  | valid (trace : StepWitnessTrace arity numSteps)
+      (htrace : ValidStepWitnessTrace stepSpec pp z0 zi trace)
+  | primaryCollision (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ numSteps)
+      (expected extracted : IVCStateHashInput arity 2 4 VestaFp)
+      (hcoll : PrimaryHashCollision expected extracted)
+  | secondaryCollision (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ numSteps)
+      (expected extracted : IVCStateHashInput 0 2 4 PallasFp)
+      (hcoll : SecondaryHashCollision expected extracted)
 
 /-- Constructive outcome of unwinding an accepting `numSteps`-step `RecursiveSNARK`. -/
 inductive SoundnessOutcome {arity : Nat}
@@ -1465,6 +1782,18 @@ inductive SoundnessOutcome {arity : Nat}
       (expected extracted : IVCStateHashInput 0 2 4 PallasFp)
       (hcoll : SecondaryHashCollision expected extracted)
 
+/-- Project a witness-carrying `TraceSoundnessOutcome` to relational `SoundnessOutcome`. -/
+def TraceSoundnessOutcome.toSoundnessOutcome {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (out : TraceSoundnessOutcome stepSpec pp numSteps z0 zi) :
+    SoundnessOutcome stepSpec.post numSteps z0 zi :=
+  match out with
+  | .valid _ htrace => .valid htrace.toStepChain
+  | .primaryCollision idx hidx a b hcoll => .primaryCollision idx hidx a b hcoll
+  | .secondaryCollision idx hidx a b hcoll => .secondaryCollision idx hidx a b hcoll
+
 /-- Concrete Nova IVC hash collision (either Primary or Secondary) witnessed at some cycle
 `1 ≤ stepIdx ≤ numCycles`. -/
 def NovaIVCHashCollision (arity numCycles : Nat) : Prop :=
@@ -1473,17 +1802,107 @@ def NovaIVCHashCollision (arity numCycles : Nat) : Prop :=
   (∃ (stepIdx : Nat) (expected extracted : IVCStateHashInput 0 2 4 PallasFp),
     (1 ≤ stepIdx ∧ stepIdx ≤ numCycles) ∧ SecondaryHashCollision expected extracted)
 
-/-- Intermediate unwinding outcome producing `ImpliesStepChain` before applying `hPre0` / `hPrePres`. -/
-inductive UnwindOutcome {arity : Nat}
-    (pre : Vector VestaFp arity → Prop) (post : Vector VestaFp arity → Vector VestaFp arity → Prop)
+/-- Outcome of unwinding an accepting `numSteps`-step header against a *candidate* NIFS opening
+extractor: a valid witness trace, a concrete hash collision, or the exact fold claim (at cycle
+`stepIdx`) on which the candidate extractor failed (`PallasFail c` / `VestaFail c`). -/
+inductive FoldTraceOutcome {arity : Nat} {UserH : Type}
+    (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity))
+    (pp : PublicParams arity UserH)
+    (PallasFail : PallasFoldClaim → Prop) (VestaFail : VestaFoldClaim → Prop)
+    (numSteps : Nat) (z0 zi : Vector VestaFp arity) : Type where
+  | valid (trace : StepWitnessTrace arity numSteps)
+      (htrace : ValidStepWitnessTrace stepSpec pp z0 zi trace)
+  | primaryCollision (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ numSteps)
+      (expected extracted : IVCStateHashInput arity 2 4 VestaFp)
+      (hcoll : PrimaryHashCollision expected extracted)
+  | secondaryCollision (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ numSteps)
+      (expected extracted : IVCStateHashInput 0 2 4 PallasFp)
+      (hcoll : SecondaryHashCollision expected extracted)
+  | pallasFoldFail (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ numSteps)
+      (c : PallasFoldClaim) (hfail : PallasFail c)
+  | vestaFoldFail (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ numSteps)
+      (c : VestaFoldClaim) (hfail : VestaFail c)
+
+/-- Weaken the failure predicates of a `FoldTraceOutcome`. -/
+def FoldTraceOutcome.mapFail {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pp : PublicParams arity UserH}
+    {PF PF' : PallasFoldClaim → Prop} {VF VF' : VestaFoldClaim → Prop}
+    {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hP : ∀ c, PF c → PF' c) (hV : ∀ c, VF c → VF' c) :
+    FoldTraceOutcome stepSpec pp PF VF numSteps z0 zi →
+    FoldTraceOutcome stepSpec pp PF' VF' numSteps z0 zi
+  | .valid trace htrace => .valid trace htrace
+  | .primaryCollision idx hidx a b hcoll => .primaryCollision idx hidx a b hcoll
+  | .secondaryCollision idx hidx a b hcoll => .secondaryCollision idx hidx a b hcoll
+  | .pallasFoldFail idx hidx c hfail => .pallasFoldFail idx hidx c (hP c hfail)
+  | .vestaFoldFail idx hidx c hfail => .vestaFoldFail idx hidx c (hV c hfail)
+
+/-- A `FoldTraceOutcome` whose candidate extractor can never fail is a `TraceSoundnessOutcome`. -/
+def FoldTraceOutcome.toTraceSoundnessOutcome {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pp : PublicParams arity UserH}
+    {PF : PallasFoldClaim → Prop} {VF : VestaFoldClaim → Prop}
+    {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hP : ∀ c, ¬ PF c) (hV : ∀ c, ¬ VF c) :
+    FoldTraceOutcome stepSpec pp PF VF numSteps z0 zi →
+    TraceSoundnessOutcome stepSpec pp numSteps z0 zi
+  | .valid trace htrace => .valid trace htrace
+  | .primaryCollision idx hidx a b hcoll => .primaryCollision idx hidx a b hcoll
+  | .secondaryCollision idx hidx a b hcoll => .secondaryCollision idx hidx a b hcoll
+  | .pallasFoldFail _ _ c hfail => absurd hfail (hP c)
+  | .vestaFoldFail _ _ c hfail => absurd hfail (hV c)
+
+/-- **Outcome of unwinding independently of the step precondition**: as `FoldTraceOutcome`, but the
+`valid` branch carries a `PreValidStepWitnessTrace` (each step satisfies
+`stepSpec.pre z → stepSpec.post z z'`). No hypothesis on `stepSpec.pre z0` is needed to produce it,
+so the unwinding itself never has to decide the precondition; `FoldPreTraceOutcome.toValid`
+upgrades it once `stepSpec.pre z0` and precondition preservation are known. -/
+inductive FoldPreTraceOutcome {arity : Nat} {UserH : Type}
+    (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity))
+    (pp : PublicParams arity UserH)
+    (PF : PallasFoldClaim → Prop) (VF : VestaFoldClaim → Prop)
     (k : Nat) (z0 zi : Vector VestaFp arity) : Type where
-  | valid (chain : ImpliesStepChain pre post k z0 zi)
+  | valid (trace : StepWitnessTrace arity k)
+      (htrace : PreValidStepWitnessTrace stepSpec pp z0 zi trace)
   | primaryCollision (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ k)
       (expected extracted : IVCStateHashInput arity 2 4 VestaFp)
       (hcoll : PrimaryHashCollision expected extracted)
   | secondaryCollision (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ k)
       (expected extracted : IVCStateHashInput 0 2 4 PallasFp)
       (hcoll : SecondaryHashCollision expected extracted)
+  | pallasFoldFail (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ k)
+      (c : PallasFoldClaim) (hfail : PF c)
+  | vestaFoldFail (stepIdx : Nat) (hstep : 1 ≤ stepIdx ∧ stepIdx ≤ k)
+      (c : VestaFoldClaim) (hfail : VF c)
+
+/-- Weaken the failure predicates of a `FoldPreTraceOutcome`. -/
+def FoldPreTraceOutcome.mapFail {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pp : PublicParams arity UserH}
+    {PF PF' : PallasFoldClaim → Prop} {VF VF' : VestaFoldClaim → Prop}
+    {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hP : ∀ c, PF c → PF' c) (hV : ∀ c, VF c → VF' c) :
+    FoldPreTraceOutcome stepSpec pp PF VF numSteps z0 zi →
+    FoldPreTraceOutcome stepSpec pp PF' VF' numSteps z0 zi
+  | .valid trace htrace => .valid trace htrace
+  | .primaryCollision idx hidx a b hcoll => .primaryCollision idx hidx a b hcoll
+  | .secondaryCollision idx hidx a b hcoll => .secondaryCollision idx hidx a b hcoll
+  | .pallasFoldFail idx hidx c hfail => .pallasFoldFail idx hidx c (hP c hfail)
+  | .vestaFoldFail idx hidx c hfail => .vestaFoldFail idx hidx c (hV c hfail)
+
+/-- Upgrade a `FoldPreTraceOutcome` to a `FoldTraceOutcome` once the initial state satisfies the
+step precondition and the step relation preserves it. -/
+def FoldPreTraceOutcome.toValid {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pp : PublicParams arity UserH}
+    {PF : PallasFoldClaim → Prop} {VF : VestaFoldClaim → Prop}
+    {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    FoldPreTraceOutcome stepSpec pp PF VF numSteps z0 zi →
+    FoldTraceOutcome stepSpec pp PF VF numSteps z0 zi
+  | .valid trace htrace => .valid trace (htrace.toValid hPre0 hPrePres)
+  | .primaryCollision idx hidx a b hcoll => .primaryCollision idx hidx a b hcoll
+  | .secondaryCollision idx hidx a b hcoll => .secondaryCollision idx hidx a b hcoll
+  | .pallasFoldFail idx hidx c hfail => .pallasFoldFail idx hidx c hfail
+  | .vestaFoldFail idx hidx c hfail => .vestaFoldFail idx hidx c hfail
 
 /-- Generic state carried across each backward unwinding step `k → k - 1` (`D87`). -/
 private structure UnwindStateGeneric {arity : Nat} {UserH : Type}
@@ -1543,149 +1962,415 @@ private theorem r1cs_isSat_of_satConstraints {F : Type} [FieldModel F] {H : Type
   have hr := (isSatConstraints_iff_r1cs_isSat _ _ _ hwf hW hX).mp ((isSatConstraints_eq_true_iff ..).mpr hsat)
   rw [hsh] at hW hr; exact ⟨hW, hr⟩
 
-private noncomputable def unex {α : Type} {P : α → Prop} (h : ∃ x, P x) : { x : α // P x } :=
-  Classical.indefiniteDescription P h
+/-- The value of an `Option`-valued candidate extractor on a claim it opened (no classical choice). -/
+private def openedResult {α : Type} {o : Option α} {P : α → Prop}
+    (h : ∃ res, o = some res ∧ P res) : { res : α // P res } :=
+  match o, h with
+  | some r, h => ⟨r, by obtain ⟨r', hr, hp⟩ := h; cases hr; exact hp⟩
+  | none, h => absurd h (by rintro ⟨_, hr, -⟩; cases hr)
+
+/-! ### Augmented-circuit openings and their decoder
+
+The backward unwinding needs, at every cycle, the values that the augmented circuits hashed and
+folded (the previous running instance, the fresh instance, the cross-term commitment, the hash
+salts, the step input and output). `secondaryAugmentedProp` / `primaryAugmentedProp` only assert
+that such values **exist**. The unwinding takes them from an explicit `AugmentedDecoder`, a pair of
+functions of the extracted R1CS assignment, so that the collision and trace outcomes it returns are
+functions of the extracted witnesses. `AugmentedDecoder.ofChoice` shows a decoder always exists; it
+is the only place that uses classical choice, and it is not an algorithm (see its docstring). -/
+
+/-- The values existentially quantified in `secondaryAugmentedProp`. -/
+structure SecondaryOpening where
+  ppDigest : PallasFp
+  i : PallasFp
+  U1 : CycleRelaxedR1CSInstance 2 4 PallasFp
+  u1 : CycleR1CSInstance 2 4 PallasFp
+  commT1 : CurvePoint PallasFp
+  ri : PallasFp
+  rNext : PallasFp
+  U1Next : CycleRelaxedR1CSInstance 2 4 PallasFp
+
+/-- The body of `secondaryAugmentedProp` at a given opening `t`
+(`secondaryAugmentedProp pubIO ↔ ∃ t, t.Holds pubIO`, `secondaryAugmentedProp_iff_exists_opening`). -/
+def SecondaryOpening.Holds (t : SecondaryOpening) (pubIO : Vector PallasFp 2) : Prop :=
+  (t.i = 0 → t.U1 = defaultCycleRelaxedInstance 2 4 ∧ t.u1.x[1] = defaultZeroLimbs 4) ∧
+  (t.i ≠ 0 → t.u1.x[1] = (secondaryIVCHashOut t.ppDigest t.i t.U1 t.ri).hLimbs) ∧
+  CycleRunningValid Pallas.b 64 t.U1 ∧
+  (∀ j (hj : j < 2), limbsToNat 64 t.U1.x[j] < Pasta.q) ∧
+  t.U1.u.toNat + 2 ^ 128 < Pasta.p ∧
+  (onCurve Pallas.b t.u1.commW ∧ onCurve Pallas.b t.commT1) ∧
+  (∀ j (hj : j < 2), limbsBounded 64 t.u1.x[j] ∧ limbsToNat 64 t.u1.x[j] < Pasta.q) ∧
+  (t.U1Next = secondaryNIFSFold t.ppDigest t.U1 t.u1 t.commT1 ∧
+    CycleRunningValid Pallas.b 64 t.U1Next ∧
+    (∀ j (hj : j < 2), limbsToNat 64 t.U1Next.x[j] < Pasta.q) ∧
+    t.U1Next.u.toNat =
+      t.U1.u.toNat + (secondaryNIFSChallenge t.ppDigest t.U1 t.u1 t.commT1).toNat % 2 ^ 128 ∧
+    t.U1Next.u.toNat < Pasta.q) ∧
+  (pubIO[0].toNat < 2 ^ novaHashBits ∧
+    limbsBounded 64 t.u1.x[0] ∧
+    limbsToNat 64 t.u1.x[0] = pubIO[0].toNat) ∧
+  pubIO[1] = (secondaryIVCHashOut t.ppDigest (t.i + 1) t.U1Next t.rNext).hNative
+
+theorem secondaryAugmentedProp_iff_exists_opening {pubIO : Vector PallasFp 2} :
+    secondaryAugmentedProp pubIO ↔ ∃ t : SecondaryOpening, t.Holds pubIO :=
+  ⟨fun ⟨a, b, c, d, e, f, g, h, hh⟩ => ⟨⟨a, b, c, d, e, f, g, h⟩, hh⟩,
+   fun ⟨⟨a, b, c, d, e, f, g, h⟩, hh⟩ => ⟨a, b, c, d, e, f, g, h, hh⟩⟩
+
+/-- The values existentially quantified in `primaryAugmentedProp`. -/
+structure PrimaryOpening (arity : Nat) where
+  ppDigest : VestaFp
+  i : VestaFp
+  z0 : Vector VestaFp arity
+  zi : Vector VestaFp arity
+  U2 : CycleRelaxedR1CSInstance 2 4 VestaFp
+  u2 : CycleR1CSInstance 2 4 VestaFp
+  commT2 : CurvePoint VestaFp
+  ri : VestaFp
+  rNext : VestaFp
+  U2Next : CycleRelaxedR1CSInstance 2 4 VestaFp
+  zNext : Vector VestaFp arity
+
+/-- The body of `primaryAugmentedProp stepSpec` at a given opening `t`
+(`primaryAugmentedProp_iff_exists_opening`). -/
+def PrimaryOpening.Holds {arity : Nat} {UserH : Type} (t : PrimaryOpening arity)
+    (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)) (pubIO : Vector VestaFp 2) : Prop :=
+  (t.i = 0 → t.zi = t.z0 ∧ t.U2Next = defaultCycleRelaxedInstance 2 4 ∧ pubIO[1] = 0) ∧
+  (t.i ≠ 0 →
+    t.u2.x[0] = (primaryIVCHashOut t.ppDigest t.i t.z0 t.zi t.U2 t.ri).hLimbs ∧
+    pubIO[1] = ((limbsToNat 64 t.u2.x[1] : Nat) : VestaFp) ∧
+    pubIO[1].toNat = limbsToNat 64 t.u2.x[1]) ∧
+  CycleRunningValid Vesta.b 64 t.U2 ∧
+  (∀ j (hj : j < 2), limbsToNat 64 t.U2.x[j] < Pasta.p) ∧
+  t.U2.u.toNat + 2 ^ 128 < Pasta.p ∧
+  (onCurve Vesta.b t.u2.commW ∧ onCurve Vesta.b t.commT2) ∧
+  (∀ j (hj : j < 2), limbsBounded 64 t.u2.x[j] ∧ limbsToNat 64 t.u2.x[j] < Pasta.p) ∧
+  (t.i ≠ 0 →
+    t.U2Next = primaryNIFSFold t.ppDigest t.U2 t.u2 t.commT2 ∧
+    CycleRunningValid Vesta.b 64 t.U2Next ∧
+    (∀ j (hj : j < 2), limbsToNat 64 t.U2Next.x[j] < Pasta.p) ∧
+    t.U2Next.u.toNat =
+      t.U2.u.toNat + (primaryNIFSChallenge t.ppDigest t.U2 t.u2 t.commT2).toNat % 2 ^ 128 ∧
+    t.U2Next.u.toNat < Pasta.p) ∧
+  (stepSpec.pre t.zi → stepSpec.post t.zi t.zNext) ∧
+  pubIO[0] = (primaryIVCHashOut t.ppDigest (t.i + 1) t.z0 t.zNext t.U2Next t.rNext).hNative
+
+theorem primaryAugmentedProp_iff_exists_opening {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pubIO : Vector VestaFp 2} :
+    primaryAugmentedProp stepSpec pubIO ↔ ∃ t : PrimaryOpening arity, t.Holds stepSpec pubIO :=
+  ⟨fun ⟨a, b, c, d, e, f, g, h, i, j, k, hh⟩ => ⟨⟨a, b, c, d, e, f, g, h, i, j, k⟩, hh⟩,
+   fun ⟨⟨a, b, c, d, e, f, g, h, i, j, k⟩, hh⟩ => ⟨a, b, c, d, e, f, g, h, i, j, k, hh⟩⟩
+
+/-- **Decoder of augmented-circuit openings from R1CS assignments.**
+
+`decSec w x` / `decPrim w x` read the opening of the Secondary / Primary augmented circuit off an
+assignment `(w, x)` (auxiliary wires, public inputs); the two soundness fields say that on every
+satisfying assignment of the compiled shapes the decoded opening is the one the circuit enforces.
+
+The IVC unwinding (`unwindIVCPadded_oracle_trace_sound`) is a function of a decoder. With a decoder
+that reads the opening off the circuit's advice wires, the unwinding (and hence the collision
+finders built from it) is an algorithm; with `AugmentedDecoder.ofChoice` it is only a
+classical function. -/
+structure AugmentedDecoder {arity : Nat} {UserH : Type}
+    (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)) (pp : PublicParams arity UserH) where
+  decSec : Array PallasFp → Array PallasFp → Option SecondaryOpening
+  decPrim : Array VestaFp → Array VestaFp → Option (PrimaryOpening arity)
+  decSec_sound : ∀ w x, x.size = 2 → pp.shapeSecondary.SatConstraints w x →
+    ∃ t, decSec w x = some t ∧ t.Holds (PubShape.decodePub (T := Vec 2) x 0)
+  decPrim_sound : ∀ w x, x.size = 2 → pp.shapePrimary.SatConstraints w x →
+    ∃ t, decPrim w x = some t ∧ t.Holds stepSpec (PubShape.decodePub (T := Vec 2) x 0)
+
+/-- The decoded Secondary opening of a satisfying assignment (no classical choice). -/
+def AugmentedDecoder.secOpening {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pp : PublicParams arity UserH}
+    (dec : AugmentedDecoder stepSpec pp) {w x : Array PallasFp} (hx : x.size = 2)
+    (hsat : pp.shapeSecondary.SatConstraints w x) :
+    { t : SecondaryOpening // t.Holds (PubShape.decodePub (T := Vec 2) x 0) } :=
+  match h : dec.decSec w x with
+  | some t => ⟨t, by
+      obtain ⟨t', ht', hH⟩ := dec.decSec_sound w x hx hsat
+      rw [h] at ht'; cases ht'; exact hH⟩
+  | none => absurd (dec.decSec_sound w x hx hsat) (by rintro ⟨t', ht', -⟩; rw [h] at ht'; cases ht')
+
+/-- The decoded Primary opening of a satisfying assignment (no classical choice). -/
+def AugmentedDecoder.primOpening {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pp : PublicParams arity UserH}
+    (dec : AugmentedDecoder stepSpec pp) {w x : Array VestaFp} (hx : x.size = 2)
+    (hsat : pp.shapePrimary.SatConstraints w x) :
+    { t : PrimaryOpening arity // t.Holds stepSpec (PubShape.decodePub (T := Vec 2) x 0) } :=
+  match h : dec.decPrim w x with
+  | some t => ⟨t, by
+      obtain ⟨t', ht', hH⟩ := dec.decPrim_sound w x hx hsat
+      rw [h] at ht'; cases ht'; exact hH⟩
+  | none => absurd (dec.decPrim_sound w x hx hsat) (by rintro ⟨t', ht', -⟩; rw [h] at ht'; cases ht')
+
+open Classical in
+/-- **A decoder exists** for every compiled `pp` and lawful step circuit, by the compiled soundness
+of the two augmented circuits (`compileSecondaryAugmented_sound_raw`,
+`compilePrimaryAugmented_sound_raw`).
+
+This decoder is defined by classical choice on the circuit's *public* inputs. It witnesses that the
+unwinding theorems are not vacuous, and it suffices for every statement that only needs an outcome
+to **exist**. It must not be used where the unwinding has to be an algorithm (a named
+collision-resistance adversary): a collision "found" through it need not be computable from the
+extracted witnesses. -/
+noncomputable def AugmentedDecoder.ofChoice {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec) :
+    AugmentedDecoder stepSpec pp where
+  decSec _ x :=
+    if h : ∃ t : SecondaryOpening, t.Holds (PubShape.decodePub (T := Vec 2) x 0) then
+      some (Classical.choose h) else none
+  decPrim _ x :=
+    if h : ∃ t : PrimaryOpening arity, t.Holds stepSpec (PubShape.decodePub (T := Vec 2) x 0) then
+      some (Classical.choose h) else none
+  decSec_sound w x hx hsat := by
+    obtain ⟨haux, hr⟩ := r1cs_isSat_of_satConstraints hComp.shapeSec hsat
+    have h := secondaryAugmentedProp_iff_exists_opening.mp
+      (compileSecondaryAugmented_sound_raw hComp.secComp haux hx hr)
+    exact ⟨Classical.choose h, dite_eq_left h, Classical.choose_spec h⟩
+  decPrim_sound w x hx hsat := by
+    obtain ⟨haux, hr⟩ := r1cs_isSat_of_satConstraints hComp.shapePrim hsat
+    have h := primaryAugmentedProp_iff_exists_opening.mp
+      (compilePrimaryAugmented_sound_raw hStep hComp.primComp haux hx hr)
+    exact ⟨Classical.choose h, dite_eq_left h, Classical.choose_spec h⟩
 
 private structure GenericNIFSExtractor {arity : Nat} {UserH : Type} (pp : PublicParams arity UserH)
     (Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop)
     (SatStd1 : Pallas.R1CSInstance → R1CSWitness VestaFp → Prop)
     (Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop)
-    (SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop) where
+    (SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop) : Type where
   primSat : ∀ u w, SatStd1 u w → pp.shapePrimary.SatConstraints (w.W.extract 0 pp.shapePrimary.numAux) u.x
   secSat : ∀ u w, SatStd2 u w → pp.shapeSecondary.SatConstraints (w.W.extract 0 pp.shapeSecondary.numAux) u.x
-  extractPrim :
-    ∀ (rU1 : Pallas.RelaxedR1CSInstance) (rW1 : RelaxedR1CSWitness VestaFp)
-      (U1 : CycleRelaxedR1CSInstance 2 4 PallasFp) (u1 : CycleR1CSInstance 2 4 PallasFp) (commT1 : CurvePoint PallasFp),
-      Sat1 rU1 rW1 → onCurve BellaNova.Pallas.b u1.commW → onCurve BellaNova.Pallas.b commT1 →
-      (∀ j (hj : j < 2), limbsBounded 64 u1.x[j] ∧ limbsToNat 64 u1.x[j] < Pasta.q) →
-      (CycleRunningValid BellaNova.Pallas.b 64 U1 → rU1.toCycleInstance = secondaryNIFSFold pp.digest.secondary U1 u1 commT1) →
-      { res : Pallas.RelaxedR1CSInstance × RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp //
-        res.1.toCycleInstance = U1 ∧ res.1.commW.isOnCurve = true ∧ res.1.commE.isOnCurve = true ∧
-        res.1.x.size = 2 ∧ res.1.u.toNat < Pasta.p ∧
-        Sat1 res.1 res.2.1 ∧ SatStd1 (Pallas.R1CSInstance.ofCycleInstance u1) res.2.2 }
-  extractSec :
-    ∀ (rU2 : Vesta.RelaxedR1CSInstance) (rW2 : RelaxedR1CSWitness PallasFp)
-      (U2 : CycleRelaxedR1CSInstance 2 4 VestaFp) (u2 : CycleR1CSInstance 2 4 VestaFp) (commT2 : CurvePoint VestaFp),
-      Sat2 rU2 rW2 → onCurve BellaNova.Vesta.b u2.commW → onCurve BellaNova.Vesta.b commT2 →
-      (∀ j (hj : j < 2), limbsBounded 64 u2.x[j] ∧ limbsToNat 64 u2.x[j] < Pasta.p) →
-      (CycleRunningValid BellaNova.Vesta.b 64 U2 → rU2.toCycleInstance = primaryNIFSFold pp.digest.primary U2 u2 commT2) →
-      { res : Vesta.RelaxedR1CSInstance × RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp //
-        res.1.toCycleInstance = U2 ∧ res.1.commW.isOnCurve = true ∧ res.1.commE.isOnCurve = true ∧
-        res.1.x.size = 2 ∧ Sat2 res.1 res.2.1 ∧ SatStd2 (Vesta.R1CSInstance.ofCycleInstance u2) res.2.2 }
+  tryPrim : PallasFoldClaim → Option (RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp)
+  trySec : VestaFoldClaim → Option (RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp)
 
-/-- Unified backward unwinding of a verified `UnwindStateGeneric` at step `m + 1` (`1 ≤ m + 1 < Pasta.p`) down to step `0` (`D87`). -/
-private noncomputable def unwindIVCGeneric {C : Type u} {arity : Nat} {UserH : Type}
-    [StepCircuit VestaFp C arity UserH] {step : C} {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
-    {pp : PublicParams arity UserH} (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+/-- The candidate extractor fails on a Pallas claim that holds. -/
+private abbrev GenericNIFSExtractor.PrimFail {arity : Nat} {UserH : Type} {pp : PublicParams arity UserH}
     {Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop}
     {SatStd1 : Pallas.R1CSInstance → R1CSWitness VestaFp → Prop}
     {Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop}
     {SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop}
+    (gext : GenericNIFSExtractor pp Sat1 SatStd1 Sat2 SatStd2) (c : PallasFoldClaim) : Prop :=
+  Pallas.NIFS.VerifyProp pp.digest.secondary c.U1 c.u1 c.prf c.rU1 ∧ Sat1 c.rU1 c.rW1 ∧
+  ¬ ∃ res, gext.tryPrim c = some res ∧ Sat1 c.U1 res.1 ∧ SatStd1 c.u1 res.2
+
+/-- The candidate extractor fails on a Vesta claim that holds. -/
+private abbrev GenericNIFSExtractor.SecFail {arity : Nat} {UserH : Type} {pp : PublicParams arity UserH}
+    {Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop}
+    {SatStd1 : Pallas.R1CSInstance → R1CSWitness VestaFp → Prop}
+    {Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop}
+    {SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop}
+    (gext : GenericNIFSExtractor pp Sat1 SatStd1 Sat2 SatStd2) (c : VestaFoldClaim) : Prop :=
+  Vesta.NIFS.VerifyProp pp.digest.primary c.U2 c.u2 c.prf c.rU2 ∧ Sat2 c.rU2 c.rW2 ∧
+  ¬ ∃ res, gext.trySec c = some res ∧ Sat2 c.U2 res.1 ∧ SatStd2 c.u2 res.2
+
+private inductive SingleStepUnwind {arity : Nat} {UserH : Type}
+    (stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity))
+    (pp : PublicParams arity UserH)
+    (Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop)
+    (Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop)
+    (SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop)
+    (PF : PallasFoldClaim → Prop) (VF : VestaFoldClaim → Prop)
+    (m : Nat) (z0 zi : Vector VestaFp arity) : Type where
+  | base (hm : m = 0) (e : StepWitnessEntry arity)
+      (hBase : PreValidStepWitnessTrace stepSpec pp z0 zi ⟨#v[z0, zi], #v[e]⟩)
+  | step {m' : Nat} (hm : m = m' + 1) (hltP' : m' + 1 < Pasta.p) (ziP : Vector VestaFp arity)
+      (prevSt : UnwindStateGeneric pp Sat1 Sat2 SatStd2 (m' + 1) z0 ziP)
+      (e : StepWitnessEntry arity)
+      (hExtend : ∀ prev : StepWitnessTrace arity (m' + 1),
+        PreValidStepWitnessTrace stepSpec pp z0 ziP prev →
+        PreValidStepWitnessTrace stepSpec pp z0 zi ⟨prev.states.push zi, prev.entries.push e⟩)
+  | primaryCollision (expected extracted : IVCStateHashInput arity 2 4 VestaFp)
+      (hcoll : PrimaryHashCollision expected extracted)
+  | secondaryCollision (expected extracted : IVCStateHashInput 0 2 4 PallasFp)
+      (hcoll : SecondaryHashCollision expected extracted)
+  | primFoldFail (c : PallasFoldClaim) (hfail : PF c)
+  | secFoldFail (c : VestaFoldClaim) (hfail : VF c)
+
+/-- Single non-recursive backward extraction step at cycle `m + 1` (`1 ≤ m + 1 < Pasta.p`). -/
+private noncomputable def unwindStepGeneric {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pp : PublicParams arity UserH}
+    {Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop}
+    {SatStd1 : Pallas.R1CSInstance → R1CSWitness VestaFp → Prop}
+    {Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop}
+    {SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop}
+    (dec : AugmentedDecoder stepSpec pp)
+    (gext : GenericNIFSExtractor pp Sat1 SatStd1 Sat2 SatStd2)
+    (m : Nat) (_hltP : m + 1 < Pasta.p) {z0 zi : Vector VestaFp arity}
+    (st : UnwindStateGeneric pp Sat1 Sat2 SatStd2 (m + 1) z0 zi) :
+    SingleStepUnwind stepSpec pp Sat1 Sat2 SatStd2 gext.PrimFail gext.SecFail m z0 zi := by
+  have hsecSat := gext.secSat st.l_u2 st.l_w2 st.sat_l_u2
+  obtain ⟨⟨ppDigS, iS, U1_cyc, u1_cyc, commT1_cyc, riS, rNextS, U1Next_cyc⟩, hS⟩ :=
+    dec.secOpening st.l_u2_x_size hsecSat
+  dsimp only [SecondaryOpening.Holds] at hS
+  obtain ⟨_, hS_rec, hS_U1Valid, hS_U1X, hS_U1U, ⟨hS_u1W, hS_TW⟩, hS_u1X,
+    ⟨hS_fold, _⟩, ⟨_, _, hS_match⟩, hS_pub1⟩ := hS
+  let secExp : IVCStateHashInput 0 2 4 PallasFp := ⟨pp.digest.secondary, PallasFp.ofNat (m + 1), #v[], #v[], st.rU1.toCycleInstance, st.ri2⟩
+  let secExt : IVCStateHashInput 0 2 4 PallasFp := ⟨ppDigS, iS + 1, #v[], #v[], U1Next_cyc, rNextS⟩
+  have hsecHashEq : secondaryIVCHashVal secExp = secondaryIVCHashVal secExt := by
+    have h1 : (PubShape.decodePub (T := Vec 2) st.l_u2.x 0)[1] = st.l_u2.x.getD 1 0 := by rw [decodePub_vec2_eq]; rfl
+    exact st.hash_secondary.symm.trans (by rw [← h1]; exact hS_pub1)
+  by_cases hsecEq : secExp = secExt
+  · have hppS : ppDigS = pp.digest.secondary := (congrArg IVCStateHashInput.ppDigest hsecEq).symm
+    have hiS_eq : iS = PallasFp.ofNat m :=
+      add_right_cancel ((congrArg IVCStateHashInput.i hsecEq).symm.trans (fp_ofNat_add_one (F := PallasFp) m).symm)
+    have hU1Next : U1Next_cyc = st.rU1.toCycleInstance := (congrArg IVCStateHashInput.U hsecEq).symm
+    let U1_prev := Pallas.RelaxedR1CSInstance.ofCycleInstance U1_cyc
+    let u1_nat := Pallas.R1CSInstance.ofCycleInstance u1_cyc
+    let prf1 : Pallas.NIFSProof := ⟨BellaNova.Pallas.Affine.ofCurvePoint commT1_cyc⟩
+    have hNifs1 : Pallas.NIFS.verify pp.digest.secondary U1_prev u1_nat prf1 = .ok st.rU1 :=
+      Pallas.NIFS.verify_of_cycleFold_eq st.rU1_onW st.rU1_onE st.rU1_x_size st.rU1_u_lt
+        hS_U1Valid hS_U1X hS_U1U hS_u1W hS_u1X hS_TW (by rw [← hU1Next, ← hppS]; exact hS_fold)
+    obtain ⟨hU1_onW, hU1_onE, hU1_x_sz, hU1_u_eq, hU1_cycEq⟩ :=
+      Pallas.toCycleInstanceWith_ofCycleInstance_relaxed hS_U1Valid hS_U1X
+    have hU1_u_lt : U1_prev.u.toNat < Pasta.p := by
+      rw [hU1_u_eq]; exact lt_of_le_of_lt (Nat.le_add_right _ _) hS_U1U
+    let c1 : PallasFoldClaim := ⟨U1_prev, u1_nat, prf1, st.rU1, st.rW1⟩
+    by_cases hopen1 : ∃ res, gext.tryPrim c1 = some res ∧ Sat1 U1_prev res.1 ∧ SatStd1 u1_nat res.2
+    case neg =>
+      exact .primFoldFail c1 ⟨(Pallas.NIFS.verify_iff_verifyProp ..).mp hNifs1, st.sat_rU1, hopen1⟩
+    obtain ⟨⟨W1_prev, w1_fresh⟩, hSat1_prev, hSatStd1⟩ := openedResult hopen1
+    have hprimSat := gext.primSat u1_nat w1_fresh hSatStd1
+    obtain ⟨⟨ppDigP, iP, z0P, ziP, U2_cyc, u2_cyc, commT2_cyc, riP, rNextP, U2Next_cyc, zNextP⟩, hP⟩ :=
+      dec.primOpening (pallas_ofCycleInstance_r1cs_x_size u1_cyc) hprimSat
+    dsimp only [PrimaryOpening.Holds] at hP
+    obtain ⟨hP_base, hP_rec, hP_U2Valid, hP_U2X, hP_U2U, ⟨hP_u2W, hP_TW⟩, hP_u2X,
+      hP_fold, hP_post, hP_pub0⟩ := hP
+    let primExp : IVCStateHashInput arity 2 4 VestaFp := ⟨pp.digest.primary, VestaFp.ofNat (m + 1), z0, zi, st.rU2.toCycleInstance, st.ri1⟩
+    let primExt : IVCStateHashInput arity 2 4 VestaFp := ⟨ppDigP, iP + 1, z0P, zNextP, U2Next_cyc, rNextP⟩
+    have hu1_x0_eq : u1_nat.x.getD 0 0 =
+        ivcHashPrimary pp.digest.primary (m + 1) z0 zi st.rU2.toCycleInstance st.ri1 := by
+      have hS0 : (PubShape.decodePub (T := Vec 2) st.l_u2.x 0)[0] = st.l_u2.x.getD 0 0 := by rw [decodePub_vec2_eq]; rfl
+      have hu1x0_nat : (u1_nat.x.getD 0 0).toNat = (st.l_u2.x.getD 0 0).toNat := by
+        rw [pallas_ofCycleInstance_r1cs_x_getD (j := 0) (by omega), VestaFp.toNat_natCast,
+          Nat.mod_eq_of_lt (hS_u1X 0 (by omega)).2, hS_match, hS0]
+      exact FieldModel.toNat_injective (F := VestaFp) (hu1x0_nat.trans st.hash_primary)
+    have hprimHashEq : primaryIVCHashVal primExp = primaryIVCHashVal primExt := by
+      have hP0 : (PubShape.decodePub (T := Vec 2) u1_nat.x 0)[0] = u1_nat.x.getD 0 0 := by rw [decodePub_vec2_eq]; rfl
+      exact hu1_x0_eq.symm.trans (by rw [← hP0]; exact hP_pub0)
+    by_cases hprimEq : primExp = primExt
+    · have hppP : ppDigP = pp.digest.primary := (congrArg IVCStateHashInput.ppDigest hprimEq).symm
+      have hiP_eq : iP = VestaFp.ofNat m :=
+        add_right_cancel ((congrArg IVCStateHashInput.i hprimEq).symm.trans (fp_ofNat_add_one (F := VestaFp) m).symm)
+      have hz0P : z0P = z0 := (congrArg IVCStateHashInput.z0 hprimEq).symm
+      have hzNextP : zNextP = zi := (congrArg IVCStateHashInput.zi hprimEq).symm
+      have hU2Next : U2Next_cyc = st.rU2.toCycleInstance := (congrArg IVCStateHashInput.U hprimEq).symm
+      have hstepPost : stepSpec.pre ziP → stepSpec.post ziP zi := hzNextP ▸ hP_post
+      let curEntry : StepWitnessEntry arity := {
+        zIn := ziP, zOut := zi
+        w1 := w1_fresh.W.extract 0 pp.shapePrimary.numAux, x1 := u1_nat.x
+        U2Next := st.rU2.toCycleInstance, rNext1 := st.ri1
+        w2 := st.l_w2.W.extract 0 pp.shapeSecondary.numAux, x2 := st.l_u2.x
+        U1Next := st.rU1.toCycleInstance, rNext2 := st.ri2 }
+      cases m with
+      | zero =>
+        have hzi_eq_z0 : ziP = z0 := (hP_base (by rw [hiP_eq]; exact Nat.cast_zero)).1.trans hz0P
+        exact .base rfl curEntry
+          (preValid_base (e := curEntry) hzi_eq_z0 rfl hstepPost hprimSat hu1_x0_eq hsecSat st.hash_secondary)
+      | succ m' =>
+        have hltP' : m' + 1 < Pasta.p := by omega
+        have hiP_ne : iP ≠ 0 := by rw [hiP_eq]; exact fp_ofNat_ne_zero (F := VestaFp) (by omega) (lt_trans hltP' pasta_p_lt_vesta_modulus)
+        have hiS_ne : iS ≠ 0 := by rw [hiS_eq]; exact fp_ofNat_ne_zero (F := PallasFp) (by omega) hltP'
+        let U2_prev := Vesta.RelaxedR1CSInstance.ofCycleInstance U2_cyc
+        let u2_nat := Vesta.R1CSInstance.ofCycleInstance u2_cyc
+        let prf2 : Vesta.NIFSProof := ⟨BellaNova.Vesta.Affine.ofCurvePoint commT2_cyc⟩
+        have hNifs2 : Vesta.NIFS.verify pp.digest.primary U2_prev u2_nat prf2 = .ok st.rU2 :=
+          Vesta.NIFS.verify_of_cycleFold_eq st.rU2_onW st.rU2_onE st.rU2_x_size
+            hP_U2Valid hP_U2X hP_U2U hP_u2W hP_u2X hP_TW
+            (by rw [← hU2Next, ← hppP]; exact (hP_fold hiP_ne).1)
+        obtain ⟨hU2_onW, hU2_onE, hU2_x_sz, _, hU2_cycEq⟩ :=
+          Vesta.toCycleInstanceWith_ofCycleInstance_relaxed hP_U2Valid hP_U2X
+            (lt_of_le_of_lt (Nat.le_add_right _ _) hP_U2U)
+        let c2 : VestaFoldClaim := ⟨U2_prev, u2_nat, prf2, st.rU2, st.rW2⟩
+        by_cases hopen2 : ∃ res, gext.trySec c2 = some res ∧ Sat2 U2_prev res.1 ∧ SatStd2 u2_nat res.2
+        case neg =>
+          exact .secFoldFail c2 ⟨(Vesta.NIFS.verify_iff_verifyProp ..).mp hNifs2, st.sat_rU2, hopen2⟩
+        obtain ⟨⟨W2_prev, w2_prev⟩, hSat2_prev, hSatStd2⟩ := openedResult hopen2
+        have hhash1_prev : (u2_nat.x.getD 0 0).toNat =
+            (ivcHashPrimary pp.digest.primary (m' + 1) z0 ziP U2_prev.toCycleInstance riP).toNat := by
+          rw [vesta_ofCycleInstance_r1cs_x_getD (j := 0) (by omega), PallasFp.toNat_natCast,
+            Nat.mod_eq_of_lt (hP_u2X 0 (by omega)).2, (hP_rec hiP_ne).1, hppP, hiP_eq, hz0P]
+          change limbsToNat 64 (ivcHashPrimaryOut pp.digest.primary (m' + 1) z0 ziP U2_cyc riP).hLimbs = _
+          rw [← (show U2_prev.toCycleInstance = U2_cyc from hU2_cycEq)]
+          exact (primaryIVCHashOut_props ..).2.1
+        have hhash2_prev : u2_nat.x.getD 1 0 = ivcHashSecondary pp.digest.secondary (m' + 1) U1_prev.toCycleInstance riS := by
+          apply FieldModel.toNat_injective (F := PallasFp); change (u2_nat.x.getD 1 0).toNat = _
+          have hP1 : (PubShape.decodePub (T := Vec 2) u1_nat.x 0)[1] = u1_nat.x.getD 1 0 := by rw [decodePub_vec2_eq]; rfl
+          rw [vesta_ofCycleInstance_r1cs_x_getD (j := 1) (by omega), PallasFp.toNat_natCast,
+            Nat.mod_eq_of_lt (hP_u2X 1 (by omega)).2, ← (hP_rec hiP_ne).2.2, hP1,
+            pallas_ofCycleInstance_r1cs_x_getD (j := 1) (by omega), VestaFp.toNat_natCast,
+            Nat.mod_eq_of_lt (hS_u1X 1 (by omega)).2, hS_rec hiS_ne, hppS, hiS_eq]
+          change limbsToNat 64 (ivcHashSecondaryOut pp.digest.secondary (m' + 1) U1_cyc riS).hLimbs = _
+          rw [← (show U1_prev.toCycleInstance = U1_cyc from hU1_cycEq)]
+          exact (secondaryIVCHashOut_props ..).2.1
+        exact .step rfl hltP' ziP {
+            rU1 := U1_prev, rW1 := W1_prev, rU2 := U2_prev, rW2 := W2_prev, l_u2 := u2_nat, l_w2 := w2_prev,
+            ri1 := riP, ri2 := riS, rU1_x_size := hU1_x_sz, rU2_x_size := hU2_x_sz,
+            l_u2_x_size := vesta_ofCycleInstance_r1cs_x_size u2_cyc, rU1_u_lt := hU1_u_lt,
+            rU1_onW := hU1_onW, rU1_onE := hU1_onE, rU2_onW := hU2_onW, rU2_onE := hU2_onE,
+            l_u2_onW := BellaNova.Vesta.Affine.isOnCurve_ofCurvePoint hP_u2W,
+            hash_primary := hhash1_prev, hash_secondary := hhash2_prev,
+            sat_rU1 := hSat1_prev, sat_rU2 := hSat2_prev, sat_l_u2 := hSatStd2 }
+          curEntry
+          (fun prev hPrev => preValid_snoc (e := curEntry) hPrev rfl rfl hstepPost hprimSat hu1_x0_eq hsecSat st.hash_secondary)
+    · exact .primaryCollision primExp primExt ⟨hprimEq, hprimHashEq⟩
+  · exact .secondaryCollision secExp secExt ⟨hsecEq, hsecHashEq⟩
+
+/-- Unified backward unwinding of a verified `UnwindStateGeneric` at step `m + 1` (`1 ≤ m + 1 < Pasta.p`) down to step `0` (`D87`). -/
+private noncomputable def unwindIVCGeneric {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)} {pp : PublicParams arity UserH}
+    {Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop}
+    {SatStd1 : Pallas.R1CSInstance → R1CSWitness VestaFp → Prop}
+    {Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop}
+    {SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop}
+    (dec : AugmentedDecoder stepSpec pp)
     (gext : GenericNIFSExtractor pp Sat1 SatStd1 Sat2 SatStd2) :
     ∀ (m : Nat) (_hltP : m + 1 < Pasta.p) {z0 zi : Vector VestaFp arity},
       UnwindStateGeneric pp Sat1 Sat2 SatStd2 (m + 1) z0 zi →
-      UnwindOutcome stepSpec.pre stepSpec.post (m + 1) z0 zi
-  | m, _hltP, z0, zi, st => by
-    obtain ⟨hsecAux, hsecR1CS⟩ := r1cs_isSat_of_satConstraints hComp.shapeSec (gext.secSat st.l_u2 st.l_w2 st.sat_l_u2)
-    have hsecProp := compileSecondaryAugmented_sound_raw hComp.secComp hsecAux st.l_u2_x_size hsecR1CS
-    let ⟨ppDigS, hS⟩ := unex hsecProp; let ⟨iS, hS⟩ := unex hS; let ⟨U1_cyc, hS⟩ := unex hS
-    let ⟨u1_cyc, hS⟩ := unex hS; let ⟨commT1_cyc, hS⟩ := unex hS; let ⟨riS, hS⟩ := unex hS
-    let ⟨rNextS, hS⟩ := unex hS; let ⟨U1Next_cyc, hS⟩ := unex hS
-    let secExp : IVCStateHashInput 0 2 4 PallasFp := ⟨pp.digest.secondary, PallasFp.ofNat (m + 1), #v[], #v[], st.rU1.toCycleInstance, st.ri2⟩
-    let secExt : IVCStateHashInput 0 2 4 PallasFp := ⟨ppDigS, iS + 1, #v[], #v[], U1Next_cyc, rNextS⟩
-    have hsecHashEq : secondaryIVCHashVal secExp = secondaryIVCHashVal secExt := by
-      have h1 : (PubShape.decodePub (T := Vec 2) st.l_u2.x 0)[1] = st.l_u2.x.getD 1 0 := by rw [decodePub_vec2_eq]; rfl
-      exact st.hash_secondary.symm.trans (by rw [← h1]; exact hS.2.2.2.2.2.2)
-    by_cases hsecEq : secExp = secExt
-    · have hppS : ppDigS = pp.digest.secondary := (congrArg IVCStateHashInput.ppDigest hsecEq).symm
-      have hiS_eq : iS = PallasFp.ofNat m :=
-        add_right_cancel ((congrArg IVCStateHashInput.i hsecEq).symm.trans (fp_ofNat_add_one (F := PallasFp) m).symm)
-      have hU1Next : U1Next_cyc = st.rU1.toCycleInstance := (congrArg IVCStateHashInput.U hsecEq).symm
-      rcases gext.extractPrim st.rU1 st.rW1 U1_cyc u1_cyc commT1_cyc st.sat_rU1 hS.2.2.1.1 hS.2.2.1.2 hS.2.2.2.1
-          (fun hv => by rw [← hU1Next, ← hppS]; exact (hS.2.2.2.2.1 hv).1) with
-        ⟨⟨U1_prev, W1_prev, w1_fresh⟩, hExtP⟩
-      let u1_nat := Pallas.R1CSInstance.ofCycleInstance u1_cyc
-      obtain ⟨hprimAux, hprimR1CS⟩ :=
-        r1cs_isSat_of_satConstraints hComp.shapePrim (gext.primSat u1_nat w1_fresh hExtP.2.2.2.2.2.2)
-      have hprimProp := compilePrimaryAugmented_sound_raw hStep hComp.primComp hprimAux
-        (pallas_ofCycleInstance_r1cs_x_size u1_cyc) hprimR1CS
-      let ⟨ppDigP, hP⟩ := unex hprimProp; let ⟨iP, hP⟩ := unex hP; let ⟨z0P, hP⟩ := unex hP
-      let ⟨ziP, hP⟩ := unex hP; let ⟨U2_cyc, hP⟩ := unex hP; let ⟨u2_cyc, hP⟩ := unex hP
-      let ⟨commT2_cyc, hP⟩ := unex hP; let ⟨riP, hP⟩ := unex hP; let ⟨rNextP, hP⟩ := unex hP
-      let ⟨U2Next_cyc, hP⟩ := unex hP; let ⟨zNextP, hP⟩ := unex hP
-      let primExp : IVCStateHashInput arity 2 4 VestaFp := ⟨pp.digest.primary, VestaFp.ofNat (m + 1), z0, zi, st.rU2.toCycleInstance, st.ri1⟩
-      let primExt : IVCStateHashInput arity 2 4 VestaFp := ⟨ppDigP, iP + 1, z0P, zNextP, U2Next_cyc, rNextP⟩
-      have hprimHashEq : primaryIVCHashVal primExp = primaryIVCHashVal primExt := by
-        have hS0 : (PubShape.decodePub (T := Vec 2) st.l_u2.x 0)[0] = st.l_u2.x.getD 0 0 := by rw [decodePub_vec2_eq]; rfl
-        have hP0 : (PubShape.decodePub (T := Vec 2) u1_nat.x 0)[0] = u1_nat.x.getD 0 0 := by rw [decodePub_vec2_eq]; rfl
-        have hu1x0_nat : (u1_nat.x.getD 0 0).toNat = (st.l_u2.x.getD 0 0).toNat := by
-          rw [pallas_ofCycleInstance_r1cs_x_getD (j := 0) (by omega), VestaFp.toNat_natCast,
-            Nat.mod_eq_of_lt (hS.2.2.2.1 0 (by omega)).2, hS.2.2.2.2.2.1.2.2, hS0]
-        exact (FieldModel.toNat_injective (F := VestaFp) (hu1x0_nat.trans st.hash_primary)).symm.trans
-          (by rw [← hP0]; exact hP.2.2.2.2.2.2)
-      by_cases hprimEq : primExp = primExt
-      · have hppP : ppDigP = pp.digest.primary := (congrArg IVCStateHashInput.ppDigest hprimEq).symm
-        have hiP_eq : iP = VestaFp.ofNat m :=
-          add_right_cancel ((congrArg IVCStateHashInput.i hprimEq).symm.trans (fp_ofNat_add_one (F := VestaFp) m).symm)
-        have hz0P : z0P = z0 := (congrArg IVCStateHashInput.z0 hprimEq).symm
-        have hzNextP : zNextP = zi := (congrArg IVCStateHashInput.zi hprimEq).symm
-        have hU2Next : U2Next_cyc = st.rU2.toCycleInstance := (congrArg IVCStateHashInput.U hprimEq).symm
-        have hstepPost : stepSpec.pre ziP → stepSpec.post ziP zi := hzNextP ▸ hP.2.2.2.2.2.1
-        match m with
-        | 0 =>
-          have hzi_eq_z0 : ziP = z0 := (hP.1 (by rw [hiP_eq]; exact Nat.cast_zero)).1.trans hz0P
-          exact .valid (ImpliesStepChain.succ (ImpliesStepChain.zero z0) (hzi_eq_z0 ▸ hstepPost))
-        | m' + 1 =>
-          have hltP' : m' + 1 < Pasta.p := by omega
-          have hiP_ne : iP ≠ 0 := by rw [hiP_eq]; exact fp_ofNat_ne_zero (F := VestaFp) (by omega) (lt_trans hltP' pasta_p_lt_vesta_modulus)
-          have hiS_ne : iS ≠ 0 := by rw [hiS_eq]; exact fp_ofNat_ne_zero (F := PallasFp) (by omega) hltP'
-          rcases gext.extractSec st.rU2 st.rW2 U2_cyc u2_cyc commT2_cyc st.sat_rU2 hP.2.2.1.1 hP.2.2.1.2 hP.2.2.2.1
-              (fun hv => by rw [← hU2Next, ← hppP]; exact (hP.2.2.2.2.1 hiP_ne hv).1) with
-            ⟨⟨U2_prev, W2_prev, w2_prev⟩, hExtS⟩
-          let u2_nat := Vesta.R1CSInstance.ofCycleInstance u2_cyc
-          have hhash1_prev : (u2_nat.x.getD 0 0).toNat =
-              (ivcHashPrimary pp.digest.primary (m' + 1) z0 ziP U2_prev.toCycleInstance riP).toNat := by
-            rw [vesta_ofCycleInstance_r1cs_x_getD (j := 0) (by omega), PallasFp.toNat_natCast,
-              Nat.mod_eq_of_lt (hP.2.2.2.1 0 (by omega)).2, (hP.2.1 hiP_ne).1, hppP, hiP_eq, hz0P, hExtS.1]
-            exact (primaryIVCHashOut_props ..).2.1
-          have hhash2_prev : u2_nat.x.getD 1 0 = ivcHashSecondary pp.digest.secondary (m' + 1) U1_prev.toCycleInstance riS := by
-            apply FieldModel.toNat_injective (F := PallasFp); change (u2_nat.x.getD 1 0).toNat = _
-            have hP1 : (PubShape.decodePub (T := Vec 2) u1_nat.x 0)[1] = u1_nat.x.getD 1 0 := by rw [decodePub_vec2_eq]; rfl
-            rw [vesta_ofCycleInstance_r1cs_x_getD (j := 1) (by omega), PallasFp.toNat_natCast,
-              Nat.mod_eq_of_lt (hP.2.2.2.1 1 (by omega)).2, ← (hP.2.1 hiP_ne).2.2, hP1,
-              pallas_ofCycleInstance_r1cs_x_getD (j := 1) (by omega), VestaFp.toNat_natCast,
-              Nat.mod_eq_of_lt (hS.2.2.2.1 1 (by omega)).2, hS.2.1 hiS_ne, hppS, hiS_eq, hExtP.1]
-            exact (secondaryIVCHashOut_props ..).2.1
-          match unwindIVCGeneric hComp hStep gext m' hltP' {
-              rU1 := U1_prev, rW1 := W1_prev, rU2 := U2_prev, rW2 := W2_prev, l_u2 := u2_nat, l_w2 := w2_prev,
-              ri1 := riP, ri2 := riS, rU1_x_size := hExtP.2.2.2.1, rU2_x_size := hExtS.2.2.2.1,
-              l_u2_x_size := vesta_ofCycleInstance_r1cs_x_size u2_cyc, rU1_u_lt := hExtP.2.2.2.2.1,
-              rU1_onW := hExtP.2.1, rU1_onE := hExtP.2.2.1, rU2_onW := hExtS.2.1, rU2_onE := hExtS.2.2.1,
-              l_u2_onW := BellaNova.Vesta.Affine.isOnCurve_ofCurvePoint hP.2.2.1.1,
-              hash_primary := hhash1_prev, hash_secondary := hhash2_prev,
-              sat_rU1 := hExtP.2.2.2.2.2.1, sat_rU2 := hExtS.2.2.2.2.1, sat_l_u2 := hExtS.2.2.2.2.2 } with
-          | .valid hPrevChain => exact .valid (ImpliesStepChain.succ hPrevChain hstepPost)
-          | .primaryCollision idx hidx a b hcoll => exact .primaryCollision idx ⟨hidx.1, Nat.le_succ_of_le hidx.2⟩ a b hcoll
-          | .secondaryCollision idx hidx a b hcoll => exact .secondaryCollision idx ⟨hidx.1, Nat.le_succ_of_le hidx.2⟩ a b hcoll
-      · exact .primaryCollision (m + 1) ⟨by omega, le_refl _⟩ primExp primExt ⟨hprimEq, hprimHashEq⟩
-    · exact .secondaryCollision (m + 1) ⟨by omega, le_refl _⟩ secExp secExt ⟨hsecEq, hsecHashEq⟩
+      FoldPreTraceOutcome stepSpec pp gext.PrimFail gext.SecFail (m + 1) z0 zi
+  | 0, hltP, z0, zi, st =>
+    match unwindStepGeneric dec gext 0 hltP st with
+    | .base _ e hBase => .valid ⟨#v[z0, zi], #v[e]⟩ hBase
+    | .step hm .. => nomatch hm
+    | .primaryCollision a b hcoll => .primaryCollision 1 ⟨le_refl 1, le_refl 1⟩ a b hcoll
+    | .secondaryCollision a b hcoll => .secondaryCollision 1 ⟨le_refl 1, le_refl 1⟩ a b hcoll
+    | .primFoldFail c hfail => .pallasFoldFail 1 ⟨le_refl 1, le_refl 1⟩ c hfail
+    | .secFoldFail c hfail => .vestaFoldFail 1 ⟨le_refl 1, le_refl 1⟩ c hfail
+  | m' + 1, hltP, z0, zi, st =>
+    match unwindStepGeneric dec gext (m' + 1) hltP st with
+    | .base hm .. => nomatch hm
+    | .step hm hltP' _ prevSt e hExtend => by
+      cases hm
+      exact match unwindIVCGeneric dec gext m' hltP' prevSt with
+      | .valid prevTrace hPrev =>
+        .valid ⟨prevTrace.states.push zi, prevTrace.entries.push e⟩ (hExtend prevTrace hPrev)
+      | .primaryCollision idx hidx a b hcoll =>
+        .primaryCollision idx ⟨hidx.1, Nat.le_succ_of_le hidx.2⟩ a b hcoll
+      | .secondaryCollision idx hidx a b hcoll =>
+        .secondaryCollision idx ⟨hidx.1, Nat.le_succ_of_le hidx.2⟩ a b hcoll
+      | .pallasFoldFail idx hidx c hfail =>
+        .pallasFoldFail idx ⟨hidx.1, Nat.le_succ_of_le hidx.2⟩ c hfail
+      | .vestaFoldFail idx hidx c hfail =>
+        .vestaFoldFail idx ⟨hidx.1, Nat.le_succ_of_le hidx.2⟩ c hfail
+    | .primaryCollision a b hcoll => .primaryCollision (m' + 2) ⟨by omega, le_refl _⟩ a b hcoll
+    | .secondaryCollision a b hcoll => .secondaryCollision (m' + 2) ⟨by omega, le_refl _⟩ a b hcoll
+    | .primFoldFail c hfail => .pallasFoldFail (m' + 2) ⟨by omega, le_refl _⟩ c hfail
+    | .secFoldFail c hfail => .vestaFoldFail (m' + 2) ⟨by omega, le_refl _⟩ c hfail
 
-private noncomputable def unwind_to_soundness {C : Type u} {arity : Nat} {UserH : Type}
-    [StepCircuit VestaFp C arity UserH] {step : C}
+private noncomputable def unwind_to_preTrace {arity : Nat} {UserH : Type}
     {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
     {pp : PublicParams arity UserH}
-    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
     {Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop}
     {SatStd1 : Pallas.R1CSInstance → R1CSWitness VestaFp → Prop}
     {Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop}
     {SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop}
+    (dec : AugmentedDecoder stepSpec pp)
     (gext : GenericNIFSExtractor pp Sat1 SatStd1 Sat2 SatStd2)
     {numSteps : Nat} {z0 zi : Vector VestaFp arity}
     (hpos : 0 < numSteps) (hnw : numSteps * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
-    (initSt : UnwindStateGeneric pp Sat1 Sat2 SatStd2 numSteps z0 zi)
-    (hPre0 : stepSpec.pre z0)
-    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
-    SoundnessOutcome stepSpec.post numSteps z0 zi := by
+    (initSt : UnwindStateGeneric pp Sat1 Sat2 SatStd2 numSteps z0 zi) :
+    FoldPreTraceOutcome stepSpec pp gext.PrimFail gext.SecFail numSteps z0 zi := by
   cases hnum : numSteps with
   | zero => exact absurd hnum (Nat.ne_of_gt hpos)
   | succ m =>
@@ -1693,10 +2378,56 @@ private noncomputable def unwind_to_soundness {C : Type u} {arity : Nat} {UserH 
     have hltP : m + 1 < Pasta.p :=
       lt_of_lt_of_le (lt_of_le_of_lt (by simpa using Nat.mul_le_mul_left (m + 1) Nat.one_le_two_pow) hnw)
         (Nat.min_le_left _ _)
-    match unwindIVCGeneric hComp hStep gext m hltP initSt with
-    | .valid hChain => exact .valid (hChain.toStepChain hPre0 hPrePres).1
-    | .primaryCollision idx hidx a b hcoll => exact .primaryCollision idx hidx a b hcoll
-    | .secondaryCollision idx hidx a b hcoll => exact .secondaryCollision idx hidx a b hcoll
+    exact unwindIVCGeneric dec gext m hltP initSt
+
+/-- Total candidate extractor induced by total extraction functions (never fails on a claim that
+holds): the bridge from the legacy `NIFSExtractor` / `CompressedNIFSExtractor` records. -/
+private noncomputable def GenericNIFSExtractor.ofTotal {arity : Nat} {UserH : Type} {pp : PublicParams arity UserH}
+    {Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop}
+    {SatStd1 : Pallas.R1CSInstance → R1CSWitness VestaFp → Prop}
+    {Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop}
+    {SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop}
+    (primSat : ∀ u w, SatStd1 u w → pp.shapePrimary.SatConstraints (w.W.extract 0 pp.shapePrimary.numAux) u.x)
+    (secSat : ∀ u w, SatStd2 u w → pp.shapeSecondary.SatConstraints (w.W.extract 0 pp.shapeSecondary.numAux) u.x)
+    (extractPrim : ∀ U1 u1 prf rU1 rW1, Pallas.NIFS.VerifyProp pp.digest.secondary U1 u1 prf rU1 →
+      Sat1 rU1 rW1 →
+      { res : RelaxedR1CSWitness VestaFp × R1CSWitness VestaFp // Sat1 U1 res.1 ∧ SatStd1 u1 res.2 })
+    (extractSec : ∀ U2 u2 prf rU2 rW2, Vesta.NIFS.VerifyProp pp.digest.primary U2 u2 prf rU2 →
+      Sat2 rU2 rW2 →
+      { res : RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp // Sat2 U2 res.1 ∧ SatStd2 u2 res.2 }) :
+    GenericNIFSExtractor pp Sat1 SatStd1 Sat2 SatStd2 :=
+  open Classical in
+  { primSat, secSat
+    tryPrim := fun c =>
+      if h : Pallas.NIFS.VerifyProp pp.digest.secondary c.U1 c.u1 c.prf c.rU1 ∧ Sat1 c.rU1 c.rW1 then
+        some (extractPrim c.U1 c.u1 c.prf c.rU1 c.rW1 h.1 h.2).1
+      else none
+    trySec := fun c =>
+      if h : Vesta.NIFS.VerifyProp pp.digest.primary c.U2 c.u2 c.prf c.rU2 ∧ Sat2 c.rU2 c.rW2 then
+        some (extractSec c.U2 c.u2 c.prf c.rU2 c.rW2 h.1 h.2).1
+      else none }
+
+private theorem GenericNIFSExtractor.ofTotal_not_primFail {arity : Nat} {UserH : Type} {pp : PublicParams arity UserH}
+    {Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop}
+    {SatStd1 : Pallas.R1CSInstance → R1CSWitness VestaFp → Prop}
+    {Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop}
+    {SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop}
+    {primSat secSat extractPrim extractSec} (c : PallasFoldClaim) :
+    ¬ (GenericNIFSExtractor.ofTotal (pp := pp) (Sat1 := Sat1) (SatStd1 := SatStd1) (Sat2 := Sat2)
+        (SatStd2 := SatStd2) primSat secSat extractPrim extractSec).PrimFail c := by
+  rintro ⟨hver, hsat, hno⟩
+  exact hno ⟨_, dite_eq_left ⟨hver, hsat⟩, (extractPrim c.U1 c.u1 c.prf c.rU1 c.rW1 hver hsat).2⟩
+
+private theorem GenericNIFSExtractor.ofTotal_not_secFail {arity : Nat} {UserH : Type} {pp : PublicParams arity UserH}
+    {Sat1 : Pallas.RelaxedR1CSInstance → RelaxedR1CSWitness VestaFp → Prop}
+    {SatStd1 : Pallas.R1CSInstance → R1CSWitness VestaFp → Prop}
+    {Sat2 : Vesta.RelaxedR1CSInstance → RelaxedR1CSWitness PallasFp → Prop}
+    {SatStd2 : Vesta.R1CSInstance → R1CSWitness PallasFp → Prop}
+    {primSat secSat extractPrim extractSec} (c : VestaFoldClaim) :
+    ¬ (GenericNIFSExtractor.ofTotal (pp := pp) (Sat1 := Sat1) (SatStd1 := SatStd1) (Sat2 := Sat2)
+        (SatStd2 := SatStd2) primSat secSat extractPrim extractSec).SecFail c := by
+  rintro ⟨hver, hsat, hno⟩
+  exact hno ⟨_, dite_eq_left ⟨hver, hsat⟩, (extractSec c.U2 c.u2 c.prf c.rU2 c.rW2 hver hsat).2⟩
 
 end BellaNova.Nova
 
@@ -1708,8 +2439,44 @@ namespace BellaNova.Nova.RecursiveSNARK
 
 open BellaNova
 
-/-- **Constructive inductive algebraic soundness of `RecursiveSNARK.verify`** (thin specialization
-of `unwindIVCGeneric` to unpadded IVC satisfaction). -/
+/-- **Constructive witness-trace soundness of `RecursiveSNARK.verify`** (`G1` / `Finding 5`). -/
+noncomputable def verify_trace_sound {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (ext : NIFSExtractor pp)
+    {snark : RecursiveSNARK arity} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hver : verify pp snark numSteps z0 = .ok zi)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    TraceSoundnessOutcome stepSpec pp numSteps z0 zi := by
+  have ⟨hvp, hzi⟩ := (verify_eq_ok_iff pp snark numSteps z0 zi).mp hver
+  subst hzi
+  refine FoldTraceOutcome.toTraceSoundnessOutcome
+    (fun c => GenericNIFSExtractor.ofTotal_not_primFail c)
+    (fun c => GenericNIFSExtractor.ofTotal_not_secFail c) <|
+  FoldPreTraceOutcome.toValid hPre0 hPrePres <|
+  unwind_to_preTrace (AugmentedDecoder.ofChoice hComp hStep)
+    (GenericNIFSExtractor.ofTotal
+      (Sat1 := fun U W => Pallas.isSatRelaxed pp.shapePrimary pp.ckPrimary U W = true)
+      (SatStd1 := fun u w => Pallas.isSat pp.shapePrimary pp.ckPrimary u w = true)
+      (Sat2 := fun U W => Vesta.isSatRelaxed pp.shapeSecondary pp.ckSecondary U W = true)
+      (SatStd2 := fun u w => Vesta.isSat pp.shapeSecondary pp.ckSecondary u w = true)
+      (fun u w hs => by have h := ((Pallas.isSat_eq_true_iff ..).mp hs).2.1; rwa [extract_zero_of_size_eq w.W h.2.1])
+      (fun u w hs => by have h := ((Vesta.isSat_eq_true_iff ..).mp hs).2.1; rwa [extract_zero_of_size_eq w.W h.2.1])
+      ext.extractPrimary ext.extractSecondary)
+    hvp.step_pos hvp.noWrap
+    { rU1 := snark.rU1, rW1 := snark.rW1, rU2 := snark.rU2, rW2 := snark.rW2,
+      l_u2 := snark.l_u2, l_w2 := snark.l_w2, ri1 := snark.ri1, ri2 := snark.ri2,
+      rU1_x_size := hvp.rU1_x_size, rU2_x_size := hvp.rU2_x_size, l_u2_x_size := hvp.l_u2_x_size,
+      rU1_u_lt := hvp.rU1_u_lt, rU1_onW := hvp.rU1_commW_onCurve, rU1_onE := hvp.rU1_commE_onCurve,
+      rU2_onW := hvp.rU2_commW_onCurve, rU2_onE := hvp.rU2_commE_onCurve, l_u2_onW := hvp.l_u2_commW_onCurve,
+      hash_primary := hvp.hash_primary, hash_secondary := hvp.hash_secondary,
+      sat_rU1 := hvp.sat_rU1, sat_rU2 := hvp.sat_rU2, sat_l_u2 := hvp.sat_l_u2 }
+
+/-- **Constructive inductive algebraic soundness of `RecursiveSNARK.verify`** (1-line projection
+of `verify_trace_sound`). -/
 noncomputable def verify_sound {C : Type u} {arity : Nat} {UserH : Type}
     [StepCircuit VestaFp C arity UserH] {step : C}
     {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
@@ -1720,27 +2487,23 @@ noncomputable def verify_sound {C : Type u} {arity : Nat} {UserH : Type}
     (hver : verify pp snark numSteps z0 = .ok zi)
     (hPre0 : stepSpec.pre z0)
     (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
-    SoundnessOutcome stepSpec.post numSteps z0 zi := by
-  have ⟨hvp, hzi⟩ := (verify_eq_ok_iff pp snark numSteps z0 zi).mp hver
-  subst hzi
-  exact unwind_to_soundness hComp hStep
-    ({ primSat := fun u w hs => by have h := ((Pallas.isSat_eq_true_iff ..).mp hs).2.1; rwa [extract_zero_of_size_eq w.W h.2.1],
-       secSat := fun u w hs => by have h := ((Vesta.isSat_eq_true_iff ..).mp hs).2.1; rwa [extract_zero_of_size_eq w.W h.2.1],
-       extractPrim := ext.extractPrimary, extractSec := ext.extractSecondary } :
-      GenericNIFSExtractor pp
-        (fun U W => Pallas.isSatRelaxed pp.shapePrimary pp.ckPrimary U W = true)
-        (fun u w => Pallas.isSat pp.shapePrimary pp.ckPrimary u w = true)
-        (fun U W => Vesta.isSatRelaxed pp.shapeSecondary pp.ckSecondary U W = true)
-        (fun u w => Vesta.isSat pp.shapeSecondary pp.ckSecondary u w = true))
-    hvp.step_pos hvp.noWrap
-    { rU1 := snark.rU1, rW1 := snark.rW1, rU2 := snark.rU2, rW2 := snark.rW2,
-      l_u2 := snark.l_u2, l_w2 := snark.l_w2, ri1 := snark.ri1, ri2 := snark.ri2,
-      rU1_x_size := hvp.rU1_x_size, rU2_x_size := hvp.rU2_x_size, l_u2_x_size := hvp.l_u2_x_size,
-      rU1_u_lt := hvp.rU1_u_lt, rU1_onW := hvp.rU1_commW_onCurve, rU1_onE := hvp.rU1_commE_onCurve,
-      rU2_onW := hvp.rU2_commW_onCurve, rU2_onE := hvp.rU2_commE_onCurve, l_u2_onW := hvp.l_u2_commW_onCurve,
-      hash_primary := hvp.hash_primary, hash_secondary := hvp.hash_secondary,
-      sat_rU1 := hvp.sat_rU1, sat_rU2 := hvp.sat_rU2, sat_l_u2 := hvp.sat_l_u2 }
-    hPre0 hPrePres
+    SoundnessOutcome stepSpec.post numSteps z0 zi :=
+  (verify_trace_sound hComp hStep ext hver hPre0 hPrePres).toSoundnessOutcome
+
+/-- **Constructive witness-trace soundness of `RecursiveSNARK.verifyChecked`**. -/
+noncomputable def verifyChecked_trace_sound {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (ext : NIFSExtractor pp)
+    {snark : RecursiveSNARK arity} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hver : verifyChecked pp snark numSteps z0 = .ok zi)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    TraceSoundnessOutcome stepSpec pp numSteps z0 zi := by
+  have ⟨_, hvp, hzi⟩ := (verifyChecked_eq_ok_iff pp snark numSteps z0 zi).mp hver
+  exact verify_trace_sound hComp hStep ext ((verify_eq_ok_iff ..).mpr ⟨hvp, hzi⟩) hPre0 hPrePres
 
 /-- **Constructive inductive algebraic soundness of `RecursiveSNARK.verifyChecked`**. -/
 noncomputable def verifyChecked_sound {C : Type u} {arity : Nat} {UserH : Type}
@@ -1753,16 +2516,165 @@ noncomputable def verifyChecked_sound {C : Type u} {arity : Nat} {UserH : Type}
     (hver : verifyChecked pp snark numSteps z0 = .ok zi)
     (hPre0 : stepSpec.pre z0)
     (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
-    SoundnessOutcome stepSpec.post numSteps z0 zi := by
-  have ⟨_, hvp, hzi⟩ := (verifyChecked_eq_ok_iff pp snark numSteps z0 zi).mp hver
-  exact verify_sound hComp hStep ext ((verify_eq_ok_iff ..).mpr ⟨hvp, hzi⟩) hPre0 hPrePres
+    SoundnessOutcome stepSpec.post numSteps z0 zi :=
+  (verifyChecked_trace_sound hComp hStep ext hver hPre0 hPrePres).toSoundnessOutcome
 
 end BellaNova.Nova.RecursiveSNARK
 
 namespace BellaNova.Nova
 
-/-- **Constructive padded IVC soundness unwinding (`AUD-40`)** (thin specialization of
-`unwindIVCGeneric` to length-`ipaKeySize` padded openings `isSatRelaxedPadded` / `isSatPadded`). -/
+/-- **Padded IVC witness-trace unwinding against a candidate NIFS extractor (Nova Theorem 1,
+deterministic core)**: for **any** `oracle : NIFSOpeningOracle` (no assumption at all) and any
+`dec : AugmentedDecoder stepSpec pp`, unwinding a verified padded header
+`(rU1, rW1, rU2, rW2, l_u2, l_w2)` at step `numSteps` returns one of
+1. a full `PreValidStepWitnessTrace` for `(z0, zi)`;
+2. a concrete Primary / Secondary Poseidon IVC-hash collision; or
+3. a fold claim at some cycle `1 ≤ stepIdx ≤ numSteps` that **holds** (`HoldsPadded`: the native
+   NIFS verifier accepted it and the folded instance is opened) but that `oracle` failed to open
+   (`¬ OpenedPadded`).
+Everything about the hash chain and the step relation is proved here from the soundness fields of
+`dec` (which hold for every compiled `pp` and lawful step circuit, `AugmentedDecoder.ofChoice`); the
+only thing left to a cryptographic hypothesis is case 3, a pure NIFS knowledge-soundness failure.
+
+The outcome is a function of `(dec, oracle)` and the header alone. No value in it is obtained by
+`Classical.choose`: hash preimages are `dec`'s outputs and openings are `oracle`'s outputs. The
+definition still case-splits classically on two kinds of proposition, both of which are checkable
+by computation (whether two hash inputs are equal; whether `oracle`'s answer is a valid opening),
+and it is `noncomputable` because the proof-side curve and field models are. No hypothesis on
+`stepSpec.pre z0` is needed (`FoldPreTraceOutcome.toValid` adds it afterwards, see
+`unwindIVCPadded_oracle_trace_sound`). -/
+noncomputable def unwindIVCPadded_oracle_preTrace {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (dec : AugmentedDecoder stepSpec pp) (oracle : NIFSOpeningOracle)
+    {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    {rU1 : Pallas.RelaxedR1CSInstance} {rW1 : RelaxedR1CSWitness VestaFp}
+    {rU2 : Vesta.RelaxedR1CSInstance} {rW2 : RelaxedR1CSWitness PallasFp}
+    {l_u2 : Vesta.R1CSInstance} {l_w2 : R1CSWitness PallasFp}
+    {ri1 : VestaFp} {ri2 : PallasFp}
+    (hpos : 0 < numSteps)
+    (hnw : numSteps * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (hlx : l_u2.x.size = 2) (hr1x : rU1.x.size = 2) (hr2x : rU2.x.size = 2)
+    (hr1u : rU1.u.toNat < Pasta.p)
+    (hcW1 : rU1.commW.isOnCurve = true) (hcE1 : rU1.commE.isOnCurve = true)
+    (hcW2 : rU2.commW.isOnCurve = true) (hcE2 : rU2.commE.isOnCurve = true)
+    (hcL2 : l_u2.commW.isOnCurve = true)
+    (hh1 : (l_u2.x.getD 0 0).toNat =
+      (ivcHashPrimary pp.digest.primary numSteps z0 zi rU2.toCycleInstance ri1).toNat)
+    (hh2 : l_u2.x.getD 1 0 =
+      ivcHashSecondary pp.digest.secondary numSteps rU1.toCycleInstance ri2)
+    (hs1 : Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary rU1 rW1)
+    (hs2 : Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary rU2 rW2)
+    (hs3 : Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary l_u2 l_w2) :
+    FoldPreTraceOutcome stepSpec pp
+      (fun c => c.HoldsPadded pp ∧ ¬ c.OpenedPadded pp (oracle.pallas c))
+      (fun c => c.HoldsPadded pp ∧ ¬ c.OpenedPadded pp (oracle.vesta c))
+      numSteps z0 zi :=
+  FoldPreTraceOutcome.mapFail (fun _ h => ⟨⟨h.1, h.2.1⟩, h.2.2⟩) (fun _ h => ⟨⟨h.1, h.2.1⟩, h.2.2⟩)
+    (unwind_to_preTrace dec
+      ({ primSat := fun _ _ hs => hs.2.2.2.1, secSat := fun _ _ hs => hs.2.2.2.1,
+         tryPrim := oracle.pallas, trySec := oracle.vesta } :
+        GenericNIFSExtractor pp
+          (Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary)
+          (Pallas.isSatPadded pp.shapePrimary pp.ckPrimary)
+          (Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary)
+          (Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary))
+      hpos hnw
+      { rU1, rW1, rU2, rW2, l_u2, l_w2, ri1, ri2,
+        rU1_x_size := hr1x, rU2_x_size := hr2x, l_u2_x_size := hlx,
+        rU1_u_lt := hr1u, rU1_onW := hcW1, rU1_onE := hcE1,
+        rU2_onW := hcW2, rU2_onE := hcE2, l_u2_onW := hcL2,
+        hash_primary := hh1, hash_secondary := hh2,
+        sat_rU1 := hs1, sat_rU2 := hs2, sat_l_u2 := hs3 })
+
+/-- **Padded IVC witness-trace soundness against a candidate NIFS extractor**: the outcome of
+`unwindIVCPadded_oracle_preTrace` with its trace upgraded to a `ValidStepWitnessTrace`, given that
+`z0` satisfies the step precondition and the step relation preserves it. -/
+noncomputable def unwindIVCPadded_oracle_trace_sound {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (dec : AugmentedDecoder stepSpec pp) (oracle : NIFSOpeningOracle)
+    {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    {rU1 : Pallas.RelaxedR1CSInstance} {rW1 : RelaxedR1CSWitness VestaFp}
+    {rU2 : Vesta.RelaxedR1CSInstance} {rW2 : RelaxedR1CSWitness PallasFp}
+    {l_u2 : Vesta.R1CSInstance} {l_w2 : R1CSWitness PallasFp}
+    {ri1 : VestaFp} {ri2 : PallasFp}
+    (hpos : 0 < numSteps)
+    (hnw : numSteps * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (hlx : l_u2.x.size = 2) (hr1x : rU1.x.size = 2) (hr2x : rU2.x.size = 2)
+    (hr1u : rU1.u.toNat < Pasta.p)
+    (hcW1 : rU1.commW.isOnCurve = true) (hcE1 : rU1.commE.isOnCurve = true)
+    (hcW2 : rU2.commW.isOnCurve = true) (hcE2 : rU2.commE.isOnCurve = true)
+    (hcL2 : l_u2.commW.isOnCurve = true)
+    (hh1 : (l_u2.x.getD 0 0).toNat =
+      (ivcHashPrimary pp.digest.primary numSteps z0 zi rU2.toCycleInstance ri1).toNat)
+    (hh2 : l_u2.x.getD 1 0 =
+      ivcHashSecondary pp.digest.secondary numSteps rU1.toCycleInstance ri2)
+    (hs1 : Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary rU1 rW1)
+    (hs2 : Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary rU2 rW2)
+    (hs3 : Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary l_u2 l_w2)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    FoldTraceOutcome stepSpec pp
+      (fun c => c.HoldsPadded pp ∧ ¬ c.OpenedPadded pp (oracle.pallas c))
+      (fun c => c.HoldsPadded pp ∧ ¬ c.OpenedPadded pp (oracle.vesta c))
+      numSteps z0 zi :=
+  (unwindIVCPadded_oracle_preTrace dec oracle hpos hnw hlx hr1x hr2x hr1u
+    hcW1 hcE1 hcW2 hcE2 hcL2 hh1 hh2 hs1 hs2 hs3).toValid hPre0 hPrePres
+
+/-- **Constructive padded IVC witness-trace soundness unwinding (`AUD-40`, `G1`, `Finding 5`)**:
+legacy total-extractor projection of the generic unwinding: a conditional shape lemma.
+`CompressedNIFSExtractor pp` demands an opening for every accepting fold and is not shown to be
+inhabited; use `unwindIVCPadded_oracle_trace_sound` for statements meant to be instantiated. -/
+noncomputable def unwindIVCPadded_trace_sound {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (ext : CompressedNIFSExtractor pp)
+    {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    {rU1 : Pallas.RelaxedR1CSInstance} {rW1 : RelaxedR1CSWitness VestaFp}
+    {rU2 : Vesta.RelaxedR1CSInstance} {rW2 : RelaxedR1CSWitness PallasFp}
+    {l_u2 : Vesta.R1CSInstance} {l_w2 : R1CSWitness PallasFp}
+    {ri1 : VestaFp} {ri2 : PallasFp}
+    (hpos : 0 < numSteps)
+    (hnw : numSteps * 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (hlx : l_u2.x.size = 2) (hr1x : rU1.x.size = 2) (hr2x : rU2.x.size = 2)
+    (hr1u : rU1.u.toNat < Pasta.p)
+    (hcW1 : rU1.commW.isOnCurve = true) (hcE1 : rU1.commE.isOnCurve = true)
+    (hcW2 : rU2.commW.isOnCurve = true) (hcE2 : rU2.commE.isOnCurve = true)
+    (hcL2 : l_u2.commW.isOnCurve = true)
+    (hh1 : (l_u2.x.getD 0 0).toNat =
+      (ivcHashPrimary pp.digest.primary numSteps z0 zi rU2.toCycleInstance ri1).toNat)
+    (hh2 : l_u2.x.getD 1 0 =
+      ivcHashSecondary pp.digest.secondary numSteps rU1.toCycleInstance ri2)
+    (hs1 : Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary rU1 rW1)
+    (hs2 : Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary rU2 rW2)
+    (hs3 : Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary l_u2 l_w2)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    TraceSoundnessOutcome stepSpec pp numSteps z0 zi :=
+  FoldTraceOutcome.toTraceSoundnessOutcome
+    GenericNIFSExtractor.ofTotal_not_primFail GenericNIFSExtractor.ofTotal_not_secFail
+    (FoldPreTraceOutcome.toValid hPre0 hPrePres <|
+     unwind_to_preTrace (AugmentedDecoder.ofChoice hComp hStep)
+      (GenericNIFSExtractor.ofTotal
+        (Sat1 := Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary)
+        (SatStd1 := Pallas.isSatPadded pp.shapePrimary pp.ckPrimary)
+        (Sat2 := Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary)
+        (SatStd2 := Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary)
+        (fun _ _ hs => hs.2.2.2.1) (fun _ _ hs => hs.2.2.2.1)
+        ext.extractPrimary ext.extractSecondary)
+      hpos hnw
+      { rU1, rW1, rU2, rW2, l_u2, l_w2, ri1, ri2,
+        rU1_x_size := hr1x, rU2_x_size := hr2x, l_u2_x_size := hlx,
+        rU1_u_lt := hr1u, rU1_onW := hcW1, rU1_onE := hcE1,
+        rU2_onW := hcW2, rU2_onE := hcE2, l_u2_onW := hcL2,
+        hash_primary := hh1, hash_secondary := hh2,
+        sat_rU1 := hs1, sat_rU2 := hs2, sat_l_u2 := hs3 })
+
+/-- **Constructive padded IVC soundness unwinding (`AUD-40`)** (1-line projection of
+`unwindIVCPadded_trace_sound`). -/
 noncomputable def unwindIVCPadded_sound {C : Type u} {arity : Nat} {UserH : Type}
     [StepCircuit VestaFp C arity UserH] {step : C}
     {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
@@ -1791,22 +2703,8 @@ noncomputable def unwindIVCPadded_sound {C : Type u} {arity : Nat} {UserH : Type
     (hPre0 : stepSpec.pre z0)
     (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
     SoundnessOutcome stepSpec.post numSteps z0 zi :=
-  unwind_to_soundness hComp hStep
-    ({ primSat := fun _ _ hs => hs.2.2.2.1, secSat := fun _ _ hs => hs.2.2.2.1,
-       extractPrim := ext.extractPrimary, extractSec := ext.extractSecondary } :
-      GenericNIFSExtractor pp
-        (Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary)
-        (Pallas.isSatPadded pp.shapePrimary pp.ckPrimary)
-        (Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary)
-        (Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary))
-    hpos hnw
-    { rU1, rW1, rU2, rW2, l_u2, l_w2, ri1, ri2,
-      rU1_x_size := hr1x, rU2_x_size := hr2x, l_u2_x_size := hlx,
-      rU1_u_lt := hr1u, rU1_onW := hcW1, rU1_onE := hcE1,
-      rU2_onW := hcW2, rU2_onE := hcE2, l_u2_onW := hcL2,
-      hash_primary := hh1, hash_secondary := hh2,
-      sat_rU1 := hs1, sat_rU2 := hs2, sat_l_u2 := hs3 }
-    hPre0 hPrePres
+  (unwindIVCPadded_trace_sound hComp hStep ext hpos hnw hlx hr1x hr2x hr1u hcW1 hcE1 hcW2 hcE2 hcL2
+    hh1 hh2 hs1 hs2 hs3 hPre0 hPrePres).toSoundnessOutcome
 
 end BellaNova.Nova
 

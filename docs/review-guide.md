@@ -10,6 +10,17 @@ A per-commit checklist of the top-level items that warrant human verification an
 
 ---
 
+## [RG-4] Add Nova protocol security Spec Wave and split into parallel wave modules (D22) (2026-12-08)
+
+Lands the reviewed `D22` specification gate for Milestone `I` (cryptographic completeness, interactive & ROM knowledge soundness, and Layer-A/Layer-B zero-knowledge) together with the upstream runtime/proof prerequisites, split into an acyclic wave module DAG ready for parallel swarm implementation once `I5`–`I8` and `Q1`–`Q6` in `docs/open-questions.md` are resolved.
+
+- **In-circuit running-instance checks (`BellaNova/Gadgets/NovaFold.lean`, `BellaNovaTests/GadgetsNova.lean`, `proofs/BellaNovaProofs/Gadgets/NovaFold.lean`, `proofs/BellaNovaProofs/Nova/{Augmented,NIFS}.lean`, `D11`)**:
+  Verify `cycleNovaNIFSVerifyCheckedWith` enforces on-curve `running.commW`/`running.commE`, canonical limbs on `running.x`, and strict no-wrap `running.u < min(|F|, m) - 2^challBits` so backward IVC unwinding converts circuit satisfaction directly into native `{Pallas,Vesta}.NIFS.VerifyProp` without external running-instance side-conditions (`Q3` records the `+1,040`-constraint trade-off).
+- **Choice-free candidate-extractor unwinding & `ValidNovaZKGenerators` (`proofs/BellaNovaProofs/Nova/{IVC,CompressedSNARK,PedersenBridge,Protocol/Foundations}.lean`)**:
+  Verify `unwindIVCPadded_oracle_preTrace` / `unwindIVCPadded_oracle_trace_sound` over `NIFSOpeningOracle` and explicit `AugmentedDecoder` (`I5`, `I7`), `RecursiveSNARK.step_complete_of_verify_exact`, `ValidNovaZKGenerators` (`h ≠ ∞` and prime Pasta curve cardinalities), `LawfulRNIFSCurve`, and zero `sorry` / standard Lean axioms across all non-Spec-Wave modules.
+- **Swarm-ready Spec Wave split (`proofs/BellaNovaProofs/Nova/Protocol/{Defs,PedersenSecurity,NIFSSecurity,IPASecurity,SpartanSecurity,TranscriptROM,Completeness,ROMSoundness,ROMZK,Composition,Spec}.lean`)**:
+  Verify `Defs.lean` is `sorry`-free and passes `--wfail`; all `67` top-level protocol statements (`6` proved, `61` `sorry`-bodied) are partitioned across the 9 parallel wave modules with identical public names/signatures re-exported by `Spec.lean`; no definition depends on `sorryAx` (`CompressionBoundaryRewinderSpec` avoids `Classical.choose` on Theorem 3.4A); and `docs/open-questions.md` accurately captures the remaining pre-swarm decisions (`I5`–`I8`, `Q1`–`Q6`).
+
 ## [RG-3] Wire VCVio into bellanovaProofs and add Nova protocol foundations (I1) (2026-12-02)
 
 Completes Wave `I1` of `docs/nova-protocol-security-design.md` (`D17`): wires `Verified-zkEVM/VCVio` into `bellanovaProofs` (`proofs/lakefile.toml`) and implements the algebraic/typeclass foundation bridge in `proofs/BellaNovaProofs/Nova/Protocol/Foundations.lean`.

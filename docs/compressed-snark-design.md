@@ -300,7 +300,7 @@ Given commitment key `ck` (`gens` $\mathbf{G}$ of length $K = 2^k$, blinding gen
 
 ## 8. Canonical 33-Byte Point-Compressed Binary Serialization (`D83`)
 
-`CompressedSNARK.toBytes` / `ofBytes` uses a fixed, deterministic, non-malleable binary wire format:
+`CompressedSNARK.toBytes` / `ofBytes` uses a fixed, deterministic, canonical (unique-encoding) binary wire format:
 
 - **Header (`12` bytes)**: 8-byte ASCII magic `"BNVACS01"` + `arity : UInt32 LE`.
 - **Scalars (`32` bytes)**: canonical non-Montgomery `toLimbs4` in little-endian byte order (`l0..l3`). Deserialization rejects any 32-byte value $\ge \text{modulus}$ (preventing non-canonical scalar malleability).

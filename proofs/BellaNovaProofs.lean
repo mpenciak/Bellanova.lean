@@ -45,5 +45,16 @@ public import BellaNovaProofs.Nova.RelaxedNIFS
 public import BellaNovaProofs.Nova.IPA
 public import BellaNovaProofs.Nova.CompressedSNARK
 public import BellaNovaProofs.Nova.Protocol.Foundations
+public import BellaNovaProofs.Nova.Protocol.Defs
+public import BellaNovaProofs.Nova.Protocol.PedersenSecurity
+public import BellaNovaProofs.Nova.Protocol.NIFSSecurity
+public import BellaNovaProofs.Nova.Protocol.IPASecurity
+public import BellaNovaProofs.Nova.Protocol.SpartanSecurity
+public import BellaNovaProofs.Nova.Protocol.TranscriptROM
+public import BellaNovaProofs.Nova.Protocol.Completeness
+public import BellaNovaProofs.Nova.Protocol.ROMSoundness
+public import BellaNovaProofs.Nova.Protocol.ROMZK
+public import BellaNovaProofs.Nova.Protocol.Composition
+public import BellaNovaProofs.Nova.Protocol.Spec
 public import BellaNovaProofs.Gadgets.Transcript
 public import BellaNovaProofs.Examples.Refinement

@@ -345,22 +345,51 @@ theorem Vesta.isSatRelaxedPadded_slack_nonvacuous_of_generators
 
 namespace CompressedSNARK
 
-/-- **Constructive inductive algebraic soundness of `CompressedSNARK.verify` (`AUD-40`)**:
-unwinds `u1Star → rU1` and `u2Star → rU2' → (rU2, l_u2)` into `unwindIVCPadded_sound`, producing
-either a `numSteps`-step `StepChain` or a concrete primary/secondary hash collision. -/
-noncomputable def verify_sound {C : Type u} {arity : Nat} {UserH : Type}
-    [StepCircuit VestaFp C arity UserH] {step : C}
-    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+/-- Padded witnesses `(rW1, rW2, l_w2)` extracted at the outer `CompressedSNARK` compression
+boundary (before recursive IVC unwinding) for an accepted `CompressedSNARK.verify` call.
+
+This is the **padded** certificate relation (`isSatRelaxedPadded` / `isSatPadded`): witness and
+error vectors are opened against the first `shape.ipaKeySize` generators, the length Spartan and
+the IPA commit to, and the slack positions beyond `numAux` / `numCons` are unconstrained. It is the
+relation the compression argument establishes. It is not the native relation checked by
+`RecursiveSNARK.verify` (`isSatRelaxed` / `isSat`, which fix the vector lengths to `numAux` /
+`numCons`; `isSatRelaxed_to_isSatRelaxedPadded` relates the two), but it contains the same R1CS
+constraints on the unpadded prefix (the `SatConstraints` conjunct of `SatAt` / `SatRelaxedAt`),
+which is all the IVC unwinding uses. -/
+def CompressedHeaderWitnessesValid {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (proof : CompressedSNARK arity)
+    (numSteps : Nat) (z0 zi : Vector VestaFp arity)
+    (rW1 : RelaxedR1CSWitness VestaFp)
+    (rW2 : RelaxedR1CSWitness PallasFp)
+    (l_w2 : R1CSWitness PallasFp) : Prop :=
+  proof.zi = zi ∧
+  CompressedSNARK.validateIVCHeader pp.digest numSteps z0 zi
+    proof.rU1 proof.rU2 proof.l_u2 proof.ri1 proof.ri2 = .ok () ∧
+  Pallas.isSatRelaxedPadded pp.shapePrimary pp.ckPrimary proof.rU1 rW1 ∧
+  Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary proof.rU2 rW2 ∧
+  Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary proof.l_u2 l_w2
+
+/-- **Outer compression-boundary witness extraction for `CompressedSNARK.verify`**:
+extracts valid padded openings `(rW1, rW2, l_w2)` for `(proof.rU1, proof.rU2, proof.l_u2)` at ANY
+accepted step count `numSteps` using only `extSNARK` and a single native Vesta NIFS extraction on
+`proof.nifsU2` (zero recursive IVC unwinding). -/
+def extractHeaderWitnesses {arity : Nat} {UserH : Type}
     {pp : PublicParams arity UserH}
-    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
-    (extSNARK : RelaxedR1CSSNARKExtractor pp) (extNIFS : CompressedNIFSExtractor pp)
+    (extSNARK : RelaxedR1CSSNARKExtractor pp)
+    (extSecNIFS :
+      ∀ (U2 : Vesta.RelaxedR1CSInstance) (u2 : Vesta.R1CSInstance)
+        (prf : Vesta.NIFSProof) (rU2 : Vesta.RelaxedR1CSInstance)
+        (rW2 : RelaxedR1CSWitness PallasFp),
+        Vesta.NIFS.VerifyProp pp.digest.primary U2 u2 prf rU2 →
+        Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary rU2 rW2 →
+        { res : RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp //
+          Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary U2 res.1 ∧
+          Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary u2 res.2 })
     {proof : CompressedSNARK arity} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
-    (hver : verify pp proof numSteps z0 = .ok zi)
-    (hPre0 : stepSpec.pre z0)
-    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
-    SoundnessOutcome stepSpec.post numSteps z0 zi := by
+    (hver : verify pp proof numSteps z0 = .ok zi) :
+    { w : RelaxedR1CSWitness VestaFp × RelaxedR1CSWitness PallasFp × R1CSWitness PallasFp //
+      CompressedHeaderWitnessesValid pp proof numSteps z0 zi w.1 w.2.1 w.2.2 } := by
   have ⟨hvp, hzi⟩ := (verify_eq_ok_iff pp proof numSteps z0 zi).mp hver
-  subst hzi
   let exceptGetOk : ∀ {ε α : Type} (e : Except ε α), (∃ x, e = .ok x) → { x : α // e = .ok x }
     | _, _, .ok x, _ => ⟨x, rfl⟩
     | _, _, .error _, h => False.elim (by rcases h with ⟨_, he⟩; cases he)
@@ -389,26 +418,48 @@ noncomputable def verify_sound {C : Type u} {arity : Nat} {UserH : Type}
   let w2StarExt := extSNARK.secondarySNARK.extract trS1 trS2 u2Star proof.snarkSecondary hSp2
   let secExt := extSNARK.secondaryRelaxedNIFS.extract trSec trS1 rU2' u2Star
     proof.zkFoldSecondary w2StarExt.1 hRN2 w2StarExt.2
-  obtain ⟨hpos, hnw, hL2X, hR1X, hR2X, hR1U, _, hR1OnW, hR1OnE, hR2OnW, hR2OnE, hL2On, hHash1, hHash2⟩ := hvp.header
-  let nifsRes := extNIFS.extractSecondary rU2' secExt.1.1
-    proof.rU2.toCycleInstance proof.l_u2.toCycleInstance proof.nifsU2.commT.toCurvePoint
-    secExt.2.1 (Vesta.onCurve_toCurvePoint hL2On) (Vesta.onCurve_toCurvePoint hvp.commT_onCurve)
-    (Vesta.toCycleInstanceWith_r1cs_x_canonical proof.l_u2)
-    (fun _ => (Vesta.NIFS.toCycleInstanceWith_of_verify_ok (arity := 2) hR2X hNifs).2.2.2.2)
-  have hExtS := nifsRes.2
-  have hR2Eq : nifsRes.1.1 = proof.rU2 := by
-    have h1 := Vesta.ofCycleInstance_toCycleInstanceWith_relaxed hExtS.2.1 hExtS.2.2.1 hExtS.2.2.2.1
-    have h2 := Vesta.ofCycleInstance_toCycleInstanceWith_relaxed hR2OnW hR2OnE hR2X
-    rw [← h1, show nifsRes.1.1.toCycleInstanceWith 2 = proof.rU2.toCycleInstanceWith 2 from hExtS.1, h2]
-  have hL2Eq : Vesta.R1CSInstance.ofCycleInstance proof.l_u2.toCycleInstance = proof.l_u2 :=
-    Vesta.ofCycleInstance_toCycleInstanceWith_r1cs hL2On hL2X
-  have hrW2 : Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary proof.rU2 nifsRes.1.2.1 :=
-    @Eq.subst _ (fun U => Vesta.isSatRelaxedPadded pp.shapeSecondary pp.ckSecondary U nifsRes.1.2.1) _ _ hR2Eq hExtS.2.2.2.2.1
-  have hl_w2 : Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary proof.l_u2 nifsRes.1.2.2 :=
-    @Eq.subst _ (fun U => Vesta.isSatPadded pp.shapeSecondary pp.ckSecondary U nifsRes.1.2.2) _ _ hL2Eq hExtS.2.2.2.2.2
-  exact unwindIVCPadded_sound hComp hStep extNIFS
+  let nifsRes := extSecNIFS proof.rU2 proof.l_u2 proof.nifsU2 rU2' secExt.1.1
+    ((Vesta.NIFS.verify_iff_verifyProp ..).mp hNifs) secExt.2.1
+  exact ⟨(primExt.1.1, nifsRes.1.1, nifsRes.1.2),
+    ⟨hzi.symm, hzi ▸ (validateIVCHeader_eq_ok_iff ..).mpr hvp.header,
+     primExt.2.1, nifsRes.2.1, nifsRes.2.2⟩⟩
+
+/-- **Constructive witness-trace soundness of `CompressedSNARK.verify` (`AUD-40`, `G1`, `Finding 5`)**:
+extracts outer header openings via `extractHeaderWitnesses` and unwinds all `numSteps` cycles via
+`unwindIVCPadded_trace_sound`. -/
+noncomputable def verify_trace_sound {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (extSNARK : RelaxedR1CSSNARKExtractor pp) (extNIFS : CompressedNIFSExtractor pp)
+    {proof : CompressedSNARK arity} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hver : verify pp proof numSteps z0 = .ok zi)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    TraceSoundnessOutcome stepSpec pp numSteps z0 zi := by
+  let ⟨⟨rW1, rW2, l_w2⟩, hzi, hHdrOk, hs1, hs2, hs3⟩ :=
+    extractHeaderWitnesses extSNARK extNIFS.extractSecondary hver
+  obtain ⟨hpos, hnw, hL2X, hR1X, hR2X, hR1U, _, hR1OnW, hR1OnE, hR2OnW, hR2OnE, hL2On, hHash1, hHash2⟩ :=
+    (validateIVCHeader_eq_ok_iff ..).mp hHdrOk
+  exact unwindIVCPadded_trace_sound hComp hStep extNIFS
     hpos hnw hL2X hR1X hR2X hR1U hR1OnW hR1OnE hR2OnW hR2OnE hL2On hHash1 hHash2
-    primExt.2.1 hrW2 hl_w2 hPre0 hPrePres
+    hs1 hs2 hs3 hPre0 hPrePres
+
+/-- **Constructive inductive algebraic soundness of `CompressedSNARK.verify` (`AUD-40`)**:
+1-line projection of `verify_trace_sound`. -/
+noncomputable def verify_sound {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (extSNARK : RelaxedR1CSSNARKExtractor pp) (extNIFS : CompressedNIFSExtractor pp)
+    {proof : CompressedSNARK arity} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hver : verify pp proof numSteps z0 = .ok zi)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    SoundnessOutcome stepSpec.post numSteps z0 zi :=
+  (verify_trace_sound hComp hStep extSNARK extNIFS hver hPre0 hPrePres).toSoundnessOutcome
 
 /-- **Constructive inductive algebraic soundness of `CompressedSNARK.verify`** with individual extractors. -/
 noncomputable def verify_sound_of_extractors {C : Type u} {arity : Nat} {UserH : Type}
@@ -429,6 +480,21 @@ noncomputable def verify_sound_of_extractors {C : Type u} {arity : Nat} {UserH :
   verify_sound hComp hStep ⟨extPrimSNARK, extSecSNARK, extPrimRNIFS, extSecRNIFS⟩ extNIFS
     hver hPre0 hPrePres
 
+/-- **Constructive witness-trace soundness of `CompressedSNARK.verifyChecked` (`AUD-40`)**. -/
+noncomputable def verifyChecked_trace_sound {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (extSNARK : RelaxedR1CSSNARKExtractor pp) (extNIFS : CompressedNIFSExtractor pp)
+    {proof : CompressedSNARK arity} {numSteps : Nat} {z0 zi : Vector VestaFp arity}
+    (hver : verifyChecked pp proof numSteps z0 = .ok zi)
+    (hPre0 : stepSpec.pre z0)
+    (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
+    TraceSoundnessOutcome stepSpec pp numSteps z0 zi :=
+  let ⟨_, hvp, hzi⟩ := (verifyChecked_eq_ok_iff pp proof numSteps z0 zi).mp hver
+  verify_trace_sound hComp hStep extSNARK extNIFS ((verify_eq_ok_iff ..).mpr ⟨hvp, hzi⟩) hPre0 hPrePres
+
 /-- **Constructive inductive algebraic soundness of `CompressedSNARK.verifyChecked` (`AUD-40`)**. -/
 noncomputable def verifyChecked_sound {C : Type u} {arity : Nat} {UserH : Type}
     [StepCircuit VestaFp C arity UserH] {step : C}
@@ -441,8 +507,7 @@ noncomputable def verifyChecked_sound {C : Type u} {arity : Nat} {UserH : Type}
     (hPre0 : stepSpec.pre z0)
     (hPrePres : ∀ z z', stepSpec.pre z → stepSpec.post z z' → stepSpec.pre z') :
     SoundnessOutcome stepSpec.post numSteps z0 zi :=
-  let ⟨_, hvp, hzi⟩ := (verifyChecked_eq_ok_iff pp proof numSteps z0 zi).mp hver
-  verify_sound hComp hStep extSNARK extNIFS ((verify_eq_ok_iff ..).mpr ⟨hvp, hzi⟩) hPre0 hPrePres
+  (verifyChecked_trace_sound hComp hStep extSNARK extNIFS hver hPre0 hPrePres).toSoundnessOutcome
 
 end CompressedSNARK
 
@@ -1171,28 +1236,38 @@ abbrev ProveCompleteProp {arity : Nat} {UserH : Type}
     CompressedSNARK.verify pp proof recSnark.i recSnark.z0 = .ok recSnark.zi ∧
     CompressedSNARK.verifyChecked pp proof recSnark.i recSnark.z0 = .ok recSnark.zi
 
-/-- Completeness of `CompressedSNARK.prove`, `verify`, and `verifyChecked` over homomorphic Pedersen keys. -/
-theorem prove_complete {arity : Nat} {UserH : Type}
-    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
-    {pp : PublicParams arity UserH} {z0 : Vector VestaFp arity}
+/-- **Compression completeness from any accepted `RecursiveSNARK` (`S5` / `Finding 12`)**:
+any `recSnark` accepted by `RecursiveSNARK.verify pp recSnark k z0 = .ok zi` with single-step
+no-wrap slack on `recSnark.rU2.u` compresses cleanly to a `CompressedSNARK` accepted by both
+`CompressedSNARK.verify` and `CompressedSNARK.verifyChecked`. -/
+theorem prove_complete_of_verify {arity : Nat} {UserH : Type}
+    {pp : PublicParams arity UserH} {z0 zi : Vector VestaFp arity}
     {k : Nat} {recSnark : RecursiveSNARK arity}
     (hComp : pp.isValidForCompression = true)
     (hPed1 : Pallas.PedersenHomomorphic pp.ckPrimary) (hUS1 : pp.ckPrimary.gens.size * 64 < USize.size)
     (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary) (hUS2 : pp.ckSecondary.gens.size * 64 < USize.size)
     (hUPallas : Pallas.IPA.deriveU?.isSome = true) (hUVesta : Vesta.IPA.deriveU?.isSome = true)
-    (hinv : IVCInvariant stepSpec pp z0 k recSnark)
+    (hver : RecursiveSNARK.verify pp recSnark k z0 = .ok zi)
+    (hNoWrap2 : recSnark.rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q)
     (rand : CompressRandomness)
     (hrand : CompressRandomness.ValidFor rand pp.shapePrimary pp.shapeSecondary) :
     ProveCompleteProp pp recSnark rand := by
   have hCompV := (PublicParams.isValidForCompression_iff pp).mp hComp
   have hValidV := (PublicParams.isValid_iff pp).mp hCompV.isValid
-  have hValOk := IVCInvariant.to_validateIVCHeader_ok hinv
-  have hHeader := (CompressedSNARK.validateIVCHeader_eq_ok_iff ..).mp hValOk
+  obtain ⟨hvp, _⟩ := (RecursiveSNARK.verify_eq_ok_iff ..).mp hver
+  have hHeader : IVCHeaderProp pp.digest recSnark.i recSnark.z0 recSnark.zi
+      recSnark.rU1 recSnark.rU2 recSnark.l_u2 recSnark.ri1 recSnark.ri2 :=
+    ⟨hvp.step_eq ▸ hvp.step_pos, hvp.step_eq ▸ hvp.noWrap, hvp.l_u2_x_size,
+     hvp.rU1_x_size, hvp.rU2_x_size, hvp.rU1_u_lt, hNoWrap2,
+     hvp.rU1_commW_onCurve, hvp.rU1_commE_onCurve, hvp.rU2_commW_onCurve, hvp.rU2_commE_onCurve,
+     hvp.l_u2_commW_onCurve, by rw [hvp.step_eq, hvp.z0_eq]; exact hvp.hash_primary,
+     by rw [hvp.step_eq]; exact hvp.hash_secondary⟩
+  have hValOk := (CompressedSNARK.validateIVCHeader_eq_ok_iff ..).mpr hHeader
   let nifsRes := Vesta.NIFS.prove pp.digest.primary pp.shapeSecondary pp.ckSecondary
     recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rand.rTnifsU2
   let nifsU2 := nifsRes.1; let rU2' := nifsRes.2.1; let rW2' := nifsRes.2.2
   have hNifs' := Vesta.NIFS.prove_verify_complete hPed2 pp.digest.primary pp.shapeSecondary
-    hinv.sat_rU2 hinv.sat_l_u2 (ivcInvariant_rU2_noWrap hinv) rand.rTnifsU2
+    hvp.sat_rU2 hvp.sat_l_u2 hNoWrap2 rand.rTnifsU2
   have hNifsProve : Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary pp.ckSecondary
       recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rand.rTnifsU2 = .ok (nifsU2, rU2', rW2') := hNifs'.1
   have hNifsVerify : Vesta.NIFS.verify pp.digest.primary recSnark.rU2 recSnark.l_u2 nifsU2 = .ok rU2' := hNifs'.2.1
@@ -1204,7 +1279,7 @@ theorem prove_complete {arity : Nat} {UserH : Type}
     Pallas.sampleRandomSatisfyingRelaxed_of_validFor hPed1 pp.shapePrimary
       hValidV.shapePrimary_wf hValidV.ckPrimary_min rand.randPrim hrand.1
   obtain ⟨zkFoldPrimary, u1Star, w1Star, trP1, hRNProve1, hRNVer1, hSat1Star⟩ :=
-    Pallas.RelaxedNIFS.prove_complete hPed1 pp.shapePrimary trPrim hinv.sat_rU1 hSatRand1 rand.randPrim.rT
+    Pallas.RelaxedNIFS.prove_complete hPed1 pp.shapePrimary trPrim hvp.sat_rU1 hSatRand1 rand.randPrim.rT
   obtain ⟨snarkPrimary, trP2, hSpProve1, hSpVer1⟩ :=
     Pallas.RelaxedR1CSSNARK.prove_complete hPed1 hUPallas pp.shapePrimary trP1 hSat1Star hCompV.ckPrimary_ipa
       (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 64 hCompV.ckPrimary_ipa) hUS1) rand.ipaPrim
@@ -1242,6 +1317,43 @@ theorem prove_complete {arity : Nat} {UserH : Type}
   exact ⟨proof, hProveOk, rfl,
     (CompressedSNARK.verify_eq_ok_iff pp proof recSnark.i recSnark.z0 recSnark.zi).mpr ⟨hVerProp, rfl⟩,
     (CompressedSNARK.verifyChecked_eq_ok_iff pp proof recSnark.i recSnark.z0 recSnark.zi).mpr ⟨hComp, hVerProp, rfl⟩⟩
+
+/-- Concrete-generator compression completeness from any accepted `RecursiveSNARK` under
+`ValidNovaCompressionGenerators pp`. -/
+theorem prove_complete_of_verify_generators {arity : Nat} {UserH : Type}
+    {pp : PublicParams arity UserH} {z0 zi : Vector VestaFp arity}
+    {k : Nat} {recSnark : RecursiveSNARK arity}
+    (hGen : ValidNovaCompressionGenerators pp)
+    (hver : RecursiveSNARK.verify pp recSnark k z0 = .ok zi)
+    (hNoWrap2 : recSnark.rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q)
+    (rand : CompressRandomness)
+    (hrand : CompressRandomness.ValidFor rand pp.shapePrimary pp.shapeSecondary) :
+    ProveCompleteProp pp recSnark rand := by
+  have hv := (PublicParams.isValid_iff pp).mp
+    ((PublicParams.isValidForCompression_iff pp).mp hGen.isValidForCompression).isValid
+  exact prove_complete_of_verify hGen.isValidForCompression
+    (Pallas.mkPedersenHomomorphic pp.ckPrimary hv.ckPrimary_packed
+      hGen.gensPrimary hGen.hPrimary hGen.usizePrimary hGen.orderPrimary) hGen.usizePrimary
+    (Vesta.mkPedersenHomomorphic pp.ckSecondary hv.ckSecondary_packed
+      hGen.gensSecondary hGen.hSecondary hGen.usizeSecondary hGen.orderSecondary) hGen.usizeSecondary
+    hGen.uPallas hGen.uVesta hver hNoWrap2 rand hrand
+
+/-- Completeness of `CompressedSNARK.prove`, `verify`, and `verifyChecked` over homomorphic Pedersen keys. -/
+theorem prove_complete {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH} {z0 : Vector VestaFp arity}
+    {k : Nat} {recSnark : RecursiveSNARK arity}
+    (hComp : pp.isValidForCompression = true)
+    (hPed1 : Pallas.PedersenHomomorphic pp.ckPrimary) (hUS1 : pp.ckPrimary.gens.size * 64 < USize.size)
+    (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary) (hUS2 : pp.ckSecondary.gens.size * 64 < USize.size)
+    (hUPallas : Pallas.IPA.deriveU?.isSome = true) (hUVesta : Vesta.IPA.deriveU?.isSome = true)
+    (hinv : IVCInvariant stepSpec pp z0 k recSnark)
+    (rand : CompressRandomness)
+    (hrand : CompressRandomness.ValidFor rand pp.shapePrimary pp.shapeSecondary) :
+    ProveCompleteProp pp recSnark rand :=
+  have hCompV := (PublicParams.isValidForCompression_iff pp).mp hComp
+  prove_complete_of_verify hComp hPed1 hUS1 hPed2 hUS2 hUPallas hUVesta
+    (hinv.verify_ok hCompV.isValid).2.2.1 (ivcInvariant_rU2_noWrap hinv) rand hrand
 
 /-- Concrete-generator completeness of `CompressedSNARK.prove`, `verify`, and `verifyChecked`. -/
 theorem prove_complete_of_generators {arity : Nat} {UserH : Type}

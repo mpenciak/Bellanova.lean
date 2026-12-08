@@ -695,34 +695,55 @@ theorem cycleNovaNIFSVerifyCompact_relocVerified {arity k rate : Nat} (hr : 0 < 
     (limbsOfBits_relocVerified k w hw) scalarMulBitsGadget_relocVerified pointAddGadget_relocVerified
     (limbsMulAddModFast_relocVerified hw1 hcw hmod hmBd hmPos hAddMod)
 
+def assertStrictBoundSpec (bound : Nat) : AssertSpec F H Single where
+  advice _ x := FieldModel.toNat x < bound
+  prop x := FieldModel.toNat x < bound
+
+theorem assertStrictBoundFast_relocVerified (fullBits bound : Nat)
+    (hbound : bound ≤ FieldModel.modulus F) (hFull : FieldModel.modulus F ≤ 2 ^ fullBits) :
+    (assertStrictBoundSpec (F := F) (H := H) bound).RelocVerified
+      (assertStrictBoundFast (F := F) (H := H) fullBits bound) := by
+  apply cwp_to_assert_relocVerified; intro x; unfold assertStrictBoundFast assertStrictBoundSpec
+  have hS := (toBitsStrictFast_relocVerified (F := F) (H := H) fullBits bound hbound).spec
+  vcgen [hS]
+  all_goals clear hS; split_cmode
+  all_goals try dsimp only [toBitsStrictSpec] at *
+  all_goals grind [FieldModel.toNat_lt]
+
 def cycleNovaNIFSVerifyCheckedSpec {arity k rate : Nat} (hr : 0 < rate)
     (nativePerm : Vector F (rate + 1) → Vector F (rate + 1)) (b : F) (w : Nat)
     (mLimbs : Limbs k F) (challBits : Nat) :
     Spec F H (CycleNovaNIFSInput arity k) (CycleRelaxedR1CSInstance arity k) where
-  pre inp := onCurve b inp.running.commW ∧ onCurve b inp.running.commE ∧
-    ∀ j (hj : j < arity), limbsBounded w inp.running.x[j]
-  advice _ inp := (onCurve b inp.fresh.commW ∧ onCurve b inp.commT) ∧
-    (∀ j (hj : j < arity), limbsBounded w inp.fresh.x[j] ∧ limbsToNat w inp.fresh.x[j] < limbsToNat w mLimbs) ∧
-    (∀ j (hj : j < arity), limbsToNat w inp.running.x[j] < limbsToNat w mLimbs)
-  post inp out := (onCurve b inp.fresh.commW ∧ onCurve b inp.commT) ∧
+  advice _ inp :=
+    (onCurve b inp.running.commW ∧ onCurve b inp.running.commE) ∧
+    (∀ j (hj : j < arity), limbsBounded w inp.running.x[j] ∧ limbsToNat w inp.running.x[j] < limbsToNat w mLimbs) ∧
+    FieldModel.toNat inp.running.u < min (FieldModel.modulus F) (limbsToNat w mLimbs) - 2 ^ challBits ∧
+    (onCurve b inp.fresh.commW ∧ onCurve b inp.commT) ∧
+    (∀ j (hj : j < arity), limbsBounded w inp.fresh.x[j] ∧ limbsToNat w inp.fresh.x[j] < limbsToNat w mLimbs)
+  post inp out :=
+    (onCurve b inp.running.commW ∧ onCurve b inp.running.commE) ∧
+    (∀ j (hj : j < arity), limbsBounded w inp.running.x[j] ∧ limbsToNat w inp.running.x[j] < limbsToNat w mLimbs) ∧
+    FieldModel.toNat inp.running.u < min (FieldModel.modulus F) (limbsToNat w mLimbs) - 2 ^ challBits ∧
+    (onCurve b inp.fresh.commW ∧ onCurve b inp.commT) ∧
     (∀ j (hj : j < arity), limbsBounded w inp.fresh.x[j] ∧ limbsToNat w inp.fresh.x[j] < limbsToNat w mLimbs) ∧
     out = cycleNovaNIFSVerifyWith hr nativePerm w mLimbs challBits inp ∧
     onCurve b out.commW ∧ onCurve b out.commE ∧
     (∀ j (hj : j < arity), limbsBounded w out.x[j] ∧ limbsToNat w out.x[j] < limbsToNat w mLimbs) ∧
-    (FieldModel.toNat inp.running.u + 2 ^ challBits < FieldModel.modulus F ∧
-      FieldModel.toNat inp.running.u + 2 ^ challBits < limbsToNat w mLimbs →
-        FieldModel.toNat out.u = FieldModel.toNat inp.running.u +
-            FieldModel.toNat (cycleNovaNIFSChallengeWith hr nativePerm inp) % 2 ^ challBits ∧
-        FieldModel.toNat out.u < limbsToNat w mLimbs)
+    (2 ^ challBits ≤ min (FieldModel.modulus F) (limbsToNat w mLimbs) →
+      FieldModel.toNat out.u = FieldModel.toNat inp.running.u +
+          FieldModel.toNat (cycleNovaNIFSChallengeWith hr nativePerm inp) % 2 ^ challBits ∧
+      FieldModel.toNat out.u < limbsToNat w mLimbs)
 
 private theorem cycleNovaNIFSVerifyCheckedWith_relocVerified_pred {P : CurvePoint F → Prop}
     {arity k rate : Nat} (hr : 0 < rate) (b : F) (hP : ∀ p, onCurve b p → P p) (w : Nat)
     (mLimbs : Limbs k F) (fullBits challBits : Nat) (hle : challBits ≤ fullBits)
     (hw : 2 ^ w ≤ FieldModel.modulus F) (hmBd : limbsBounded w mLimbs)
     (hch : challBits ≤ k * w) (hchm : 2 ^ challBits ≤ limbsToNat w mLimbs)
-    {nativePerm assertOnCurve' assertCanon' perm' toBitsStrict' limbsOfBits' scalarMul' add' mulAddMod'}
+    {nativePerm assertOnCurve' assertCanon' assertRunningU' perm' toBitsStrict' limbsOfBits' scalarMul' add' mulAddMod'}
     (hoc : (assertOnCurveSpec (F := F) (H := H) b).RelocVerified assertOnCurve')
     (hcanon : (assertLimbsCanonicalSpec (F := F) (H := H) w mLimbs).RelocVerified assertCanon')
+    (hrunU : (assertStrictBoundSpec (F := F) (H := H)
+      (min (FieldModel.modulus F) (limbsToNat w mLimbs) - 2 ^ challBits)).RelocVerified assertRunningU')
     (hperm : (Transcript.permSpec (F := F) (H := H) nativePerm).RelocVerified perm')
     (hbits : (toBitsStrictModulusSpec (F := F) (H := H) fullBits).RelocVerified (Out := Vec fullBits) toBitsStrict')
     (hlimbs : (limbsOfBitsSpec (F := F) (H := H) k w).RelocVerified limbsOfBits')
@@ -731,16 +752,18 @@ private theorem cycleNovaNIFSVerifyCheckedWith_relocVerified_pred {P : CurvePoin
     (hmul : (limbsMulAddModSpec (F := F) (H := H) w mLimbs).RelocVerified mulAddMod') :
     (cycleNovaNIFSVerifyCheckedSpec (F := F) (H := H) (arity := arity) hr nativePerm b w mLimbs challBits).RelocVerified
       (cycleNovaNIFSVerifyCheckedWith (arity := arity) hr w mLimbs fullBits challBits hle
-        assertOnCurve' assertCanon' perm' toBitsStrict' limbsOfBits' scalarMul' add' mulAddMod') := by
+        assertOnCurve' assertCanon' assertRunningU' perm' toBitsStrict' limbsOfBits' scalarMul' add' mulAddMod') := by
   apply cwp_to_relocVerified; intro inp; unfold cycleNovaNIFSVerifyCheckedWith cycleNovaNIFSVerifyCheckedSpec
   have hocS := hoc.spec
+  have hrunUS := hrunU.spec
   have hVer := (cycleNovaNIFSVerifyGadgetWith_relocVerified_pred (P := P) (arity := arity)
     hr w mLimbs fullBits challBits hle hw hmBd hch hchm hperm hbits hlimbs hsm hadd hmul).spec
-  have hFor := forVec_uncondAssert_triple (S := Limbs k) hcanon inp.fresh.x
-  vcgen [hocS, hFor, hVer]
-  all_goals clear hocS hFor hVer; split_cmode
-  all_goals dsimp only [assertOnCurveSpec, assertLimbsCanonicalSpec, cycleNovaNIFSVerifySpecPred,
-    cycleNovaNIFSVerifySpec, cycleNovaNIFSPointsValid] at *
+  have hForRun := forVec_uncondAssert_triple (S := Limbs k) hcanon inp.running.x
+  have hForFresh := forVec_uncondAssert_triple (S := Limbs k) hcanon inp.fresh.x
+  vcgen [hocS, hForRun, hrunUS, hForFresh, hVer]
+  all_goals clear hocS hrunUS hForRun hForFresh hVer; split_cmode
+  all_goals dsimp only [assertOnCurveSpec, assertLimbsCanonicalSpec, assertStrictBoundSpec,
+    cycleNovaNIFSVerifySpecPred, cycleNovaNIFSVerifySpec, cycleNovaNIFSPointsValid] at *
   all_goals try grind [onCurve, Lin.wfBelow_mono]
   all_goals
     have hoc' := onCurve_cycleNovaNIFSVerifyWith (b := b) hr nativePerm w mLimbs challBits
@@ -752,9 +775,11 @@ theorem cycleNovaNIFSVerifyCheckedWith_relocVerified {arity k rate : Nat} (hr : 
     (w : Nat) (mLimbs : Limbs k F) (fullBits challBits : Nat) (hle : challBits ≤ fullBits)
     (hw : 2 ^ w ≤ FieldModel.modulus F) (hmBd : limbsBounded w mLimbs)
     (hch : challBits ≤ k * w) (hchm : 2 ^ challBits ≤ limbsToNat w mLimbs)
-    {nativePerm assertOnCurve' assertCanon' perm' toBitsStrict' limbsOfBits' scalarMul' add' mulAddMod'}
+    {nativePerm assertOnCurve' assertCanon' assertRunningU' perm' toBitsStrict' limbsOfBits' scalarMul' add' mulAddMod'}
     (hoc : (assertOnCurveSpec (F := F) (H := H) b).RelocVerified assertOnCurve')
     (hcanon : (assertLimbsCanonicalSpec (F := F) (H := H) w mLimbs).RelocVerified assertCanon')
+    (hrunU : (assertStrictBoundSpec (F := F) (H := H)
+      (min (FieldModel.modulus F) (limbsToNat w mLimbs) - 2 ^ challBits)).RelocVerified assertRunningU')
     (hperm : (Transcript.permSpec (F := F) (H := H) nativePerm).RelocVerified perm')
     (hbits : (toBitsStrictModulusSpec (F := F) (H := H) fullBits).RelocVerified (Out := Vec fullBits) toBitsStrict')
     (hlimbs : (limbsOfBitsSpec (F := F) (H := H) k w).RelocVerified limbsOfBits')
@@ -763,10 +788,10 @@ theorem cycleNovaNIFSVerifyCheckedWith_relocVerified {arity k rate : Nat} (hr : 
     (hmul : (limbsMulAddModSpec (F := F) (H := H) w mLimbs).RelocVerified mulAddMod') :
     (cycleNovaNIFSVerifyCheckedSpec (F := F) (H := H) (arity := arity) hr nativePerm b w mLimbs challBits).RelocVerified
       (cycleNovaNIFSVerifyCheckedWith (arity := arity) hr w mLimbs fullBits challBits hle
-        assertOnCurve' assertCanon' perm' toBitsStrict' limbsOfBits' scalarMul' add' mulAddMod') :=
+        assertOnCurve' assertCanon' assertRunningU' perm' toBitsStrict' limbsOfBits' scalarMul' add' mulAddMod') :=
   cycleNovaNIFSVerifyCheckedWith_relocVerified_pred (P := fun p => IsBool p.isInf)
     hr b (fun _ hp => hp.1) w mLimbs fullBits challBits hle hw hmBd hch hchm
-    hoc hcanon hperm hbits hlimbs hsm hadd hmul
+    hoc hcanon hrunU hperm hbits hlimbs hsm hadd hmul
 
 theorem cycleNovaNIFSVerifyCheckedCompact_relocVerified {arity k rate : Nat} (hr : 0 < rate)
     (params : PoseidonParams F (rate + 1)) (b : F) (w cw : Nat) (mLimbs : Limbs k F)
@@ -782,11 +807,19 @@ theorem cycleNovaNIFSVerifyCheckedCompact_relocVerified {arity k rate : Nat} (hr
   have hw : 2 ^ w ≤ FieldModel.modulus F := Nat.le_trans (Nat.pow_le_pow_right (by omega) (Nat.le_succ w)) hAddMod
   have h3 : 3 < FieldModel.modulus F :=
     Nat.lt_of_lt_of_le (by omega) (Nat.le_trans (Nat.pow_le_pow_right (by omega) (by omega : 2 ≤ w + 1)) hAddMod)
+  have huBound : min (FieldModel.modulus F) (limbsToNat w mLimbs) - 2 ^ challBits ≤ FieldModel.modulus F :=
+    Nat.le_trans (Nat.sub_le _ _) (Nat.min_le_left _ _)
+  have hrunU : (assertStrictBoundSpec (F := F) (H := H)
+      (min (FieldModel.modulus F) (limbsToNat w mLimbs) - 2 ^ challBits)).RelocVerified
+      (assertStrictBoundFast (F := F) (H := H) fullBits
+        (min (PrimeField.modulus F) (limbsToNat w mLimbs) - 2 ^ challBits)) := by
+    rw [← FieldModel.primeField_modulus (F := F)]
+    exact assertStrictBoundFast_relocVerified fullBits _ huBound hFull
   have run {P : CurvePoint F → Prop} (hP : ∀ p, onCurve b p → P p) {sm}
       (hsm : (scalarMulSpecPred (F := F) (H := H) P (k := challBits)).RelocVerified sm) :=
     cycleNovaNIFSVerifyCheckedWith_relocVerified_pred (arity := arity) hr b hP w mLimbs fullBits
       challBits hle hw hmBd hch hchm (assertOnCurve_relocVerified b)
-      (assertLimbsCanonicalFast_relocVerified hw hmBd) (poseidonPermCompactGadget_relocVerified params)
+      (assertLimbsCanonicalFast_relocVerified hw hmBd) hrunU (poseidonPermCompactGadget_relocVerified params)
       (toBitsCanonicalFast_relocVerified fullBits hFull) (limbsOfBits_relocVerified k w hw)
       hsm pointAddGadget_relocVerified (limbsMulAddModFast_relocVerified hw1 hcw hmod hmBd hmPos hAddMod)
   by_cases hb0 : b = 0

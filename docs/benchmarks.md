@@ -22,10 +22,12 @@ Performance baselines comparing `BellaNova.lean` (`lake exe bench`) on AMD Ryzen
 
 Reproduce with `lake exe bench nova` (`BellaNovaTests/NovaBench.lean`, `z ↦ z³ + z + 5` with full Pedersen blinding):
 
-- **Primary R1CS (`VestaFp`, Pallas commitments)**: `16,532` constraints, `16,526` aux, `2` public inputs, `262,811` nnz, `32,768` IPA generators (`0` blowup warnings).
-- **Secondary R1CS (`PallasFp`, Vesta commitments)**: `16,312` constraints, `16,282` aux, `2` public inputs, `251,281` nnz, `16,384` IPA generators (`0` blowup warnings).
-- **Typical timings**:
-  - `PublicParams.setup`: `~645 ms` total (`~149 ms` compile + `~407 ms` parallel Pedersen keygen + `~88 ms` parallel SHA-256 `ppDigest`).
-  - `RecursiveSNARK.proveStep`: `~59 ms` base (`0 → 1`), `~98 ms/step` recursive (blinded) / `~71 ms/step` (zero-blinded).
-  - `RecursiveSNARK.verify`: `~53 ms` (constant in step count).
-  - `CompressedSNARK.proveIO`: `~1.30 s`; `CompressedSNARK.verifyChecked`: `~182 ms`; serialized `toBytes` proof size: **`10,192` bytes**.
+- **Primary R1CS (`VestaFp`, Pallas commitments)**: `17,569` constraints, `17,543` aux, `2` public inputs, `268,183` nnz, `32,768` IPA generators (`0` blowup warnings).
+- **Secondary R1CS (`PallasFp`, Vesta commitments)**: `17,349` constraints, `17,299` aux, `2` public inputs, `256,677` nnz, `32,768` IPA generators (`0` blowup warnings).
+- These sizes include the in-circuit running-instance checks (`D11`). Without them the circuits were `16,532` / `16,312` constraints and the Secondary circuit fit in `16,384` generators; the checks add about `1,040` constraints each and push the Secondary circuit past `2^14`.
+- **Timings (single run, 2026-12-02, with the running-instance checks)**:
+  - `PublicParams.setup`: `~848 ms` total (`~191 ms` compile + `~530 ms` parallel Pedersen keygen + `~127 ms` parallel SHA-256 `ppDigest`).
+  - `RecursiveSNARK.proveStep`: `~72 ms` base (`0 → 1`), `~118 ms/step` recursive (blinded) / `~97 ms/step` (zero-blinded).
+  - `RecursiveSNARK.verify`: `~63–71 ms` (constant in step count).
+  - `CompressedSNARK.proveIO`: `~1.66 s`; `CompressedSNARK.verifyChecked`: `~228 ms`; serialized `toBytes` proof size: **`10,482` bytes**.
+  - Before the checks the same benchmark reported `~645 ms` setup, `~98 ms/step`, `~1.30 s` compression, `~182 ms` compressed verification and a `10,192`-byte proof; those figures were not re-measured in the same session, so the difference includes run-to-run noise.

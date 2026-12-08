@@ -331,9 +331,10 @@ private def runCycleNovaTests {F : Type} [PrimeField F] (fieldName : String)
       IO.println s!"  blowup: {bw}"
     expect s!"{fieldName}: {label}: zero blowupWarnings and linear linNodes (< 4 * nnz)"
       (c.blowupWarnings.isEmpty && st.linNodes < 4 * nnz)
-  -- The checked verifier adds 2 assertOnCurve (14c) + 2 assertLimbsCanonicalFast (~682c),
-  -- which unlocks 3-bit signed odd-digit windowed scalarMulBitsFast (-3,136c vs double-and-add),
-  -- so the checked verifier is strictly smaller than the unchecked one while enforcing all checks.
+  -- The checked verifier adds 4 assertOnCurve (28c), 4 assertLimbsCanonicalFast (~1,364c),
+  -- and 1 assertStrictBoundFast (~279c), which unlocks 3-bit signed odd-digit windowed
+  -- scalarMulBitsFast (-3,136c vs double-and-add), so the checked verifier remains strictly
+  -- smaller than the unchecked one while enforcing all running & fresh instance checks.
   expect s!"{fieldName}: cycleNovaNIFSVerifyCheckedCompact is smaller via on-curve windowed scalarMul"
     (cycChkC.shape.numConstraints < cycC.shape.numConstraints)
 
@@ -416,6 +417,14 @@ private def runCycleNovaTests {F : Type} [PrimeField F] (fieldName : String)
     { inp1 with fresh := { inp1.fresh with commW := offCurve } } true
   checkRejects "non-canonical infinity fresh.commW (1, 0, 1)"
     { inp1 with fresh := { inp1.fresh with commW := nonCanonInf } } true
+  checkRejects "non-canonical infinity running.commW (1, 0, 1)"
+    { inp1 with running := { inp1.running with commW := nonCanonInf } } true
+  checkRejects "off-curve running.commE (1, 1, 0)"
+    { inp1 with running := { inp1.running with commE := offCurve } } false
+  checkRejects "non-reduced running.x[0] = m + 5 (bounded limbs, value >= m)"
+    { inp1 with running := { inp1.running with x := xVec (m + 5) xBig } } true
+  checkRejects "out-of-range running.u = min(|F|, m) - 2^128 (no-wrap boundary)"
+    { inp1 with running := { inp1.running with u := ((min (PrimeField.modulus F) m - 2 ^ challBits : Nat) : F) } } true
   checkRejects "off-curve commT (1, 1, 0)" { inp1 with commT := offCurve } true
   checkRejects "non-canonical infinity commT (1, 0, 1)" { inp1 with commT := nonCanonInf } true
   checkRejects "non-reduced fresh.x[1] = m + 5 (bounded limbs, value >= m)"

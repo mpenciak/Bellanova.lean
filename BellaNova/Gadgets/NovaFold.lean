@@ -662,18 +662,20 @@ circuit owes:
     cycleNovaFoldWith scalarMul' add' mulAddMod'
       ⟨inp.running, inp.fresh, inp.commT, rLo, rBits, rLimbs⟩
 
-/-- Checked cycle-aware Nova NIFS verifier: first asserts `assertOnCurve'` (on-curve, canonical
-infinity, boolean `isInf`) for the prover-supplied `fresh.commW` and `commT`, and `assertCanon'`
-(every limb `< 2 ^ w` and value `< m`) for every prover-supplied public input `fresh.x[j]`, then
-runs `cycleNovaNIFSVerifyGadgetWith`.
+/-- Checked cycle-aware Nova NIFS verifier: asserts `assertOnCurve'` (on-curve, canonical
+infinity, boolean `isInf`) for all four commitment points (`running.commW`, `running.commE`,
+`fresh.commW`, `commT`), `assertCanon'` (every limb `< 2 ^ w` and value `< m`) for every public
+input in `running.x` and `fresh.x`, and `assertRunningU'` (cycle no-wrap `< min(|F|, m) - 2^challBits`)
+for `running.u`, then runs `cycleNovaNIFSVerifyGadgetWith`.
 
-**Caller obligations.** `running.commW` / `running.commE` (`onCurve b`), the limb bounds of
-`running.x`, and the no-wrap condition on `u` are NOT checked here: they are invariants carried
-from the previous verified fold (or the base case). -/
+Enforcing running-instance validity in-circuit (matching native `Pallas.NIFS.verify` and
+`Vesta.NIFS.verify` unconditionally) ensures backward IVC extraction only ever folds valid
+canonical instances without relying on forward-only inductive invariants. -/
 @[specialize] def cycleNovaNIFSVerifyCheckedWith {arity k rate : Nat} (hr : 0 < rate)
     (w : Nat) (mLimbs : Limbs k F) (fullBits challBits : Nat) (hle : challBits ≤ fullBits)
     (assertOnCurve' : CurvePoint (Lin F) → Circuit F H Unit)
     (assertCanon' : Limbs k (Lin F) → Circuit F H Unit)
+    (assertRunningU' : Lin F → Circuit F H Unit)
     (perm' : Vector (Lin F) (rate + 1) → Circuit F H (Vector (Lin F) (rate + 1)))
     (toBitsStrict' : Lin F → Circuit F H (Vector (Lin F) fullBits))
     (limbsOfBits' : Vector (Lin F) (k * w) → Circuit F H (Limbs k (Lin F)))
@@ -683,6 +685,10 @@ from the previous verified fold (or the base case). -/
     (inp : CycleNovaNIFSInput arity k (Lin F)) :
     Circuit F H (CycleRelaxedR1CSInstance arity k (Lin F)) :=
   scope "cycleNovaNIFSVerifyChecked" do
+    assertOnCurve' inp.running.commW
+    assertOnCurve' inp.running.commE
+    Circuit.forVec inp.running.x assertCanon'
+    assertRunningU' inp.running.u
     assertOnCurve' inp.fresh.commW
     assertOnCurve' inp.commT
     Circuit.forVec inp.fresh.x assertCanon'
@@ -707,10 +713,18 @@ caller's obligations. -/
     (fun t => limbsMulAddModFast w cw mLimbs t.1 t.2.1 t.2.2)
     inp
 
+/-- Enforce `toNat x < bound` via `toBitsStrictFast fullBits bound`. -/
+@[specialize] def assertStrictBoundFast (fullBits bound : Nat) (x : Lin F) : Circuit F H Unit :=
+  scope "assertStrictBoundFast" do
+    let _ ← toBitsStrictFast fullBits bound x
+    pure ()
+
 /-- Checked concrete cycle-aware Nova NIFS verifier: `cycleNovaNIFSVerifyCompact` preceded by
-`assertOnCurve b` on `fresh.commW` / `commT` and `assertLimbsCanonicalFast w mLimbs` on every
-`fresh.x[j]`. Uses 3-bit signed odd-digit windowed `scalarMulBitsFast` when `b ≠ 0` and
-`3 < PrimeField.modulus F` (falling back to `scalarMulBitsGadget` otherwise). -/
+`assertOnCurve b` on all four commitment points (`running.commW`, `running.commE`, `fresh.commW`,
+`commT`), `assertLimbsCanonicalFast w mLimbs` on every `running.x[j]` and `fresh.x[j]`, and
+`assertStrictBoundFast` (`< min(|F|, m) - 2^challBits`) on `running.u`. Uses 3-bit signed odd-digit
+windowed `scalarMulBitsFast` when `b ≠ 0` and `3 < PrimeField.modulus F` (falling back to
+`scalarMulBitsGadget` otherwise). -/
 @[specialize] def cycleNovaNIFSVerifyCheckedCompact {arity k rate : Nat} (hr : 0 < rate)
     (params : PoseidonParams F (rate + 1)) (b : F) (w cw : Nat) (mLimbs : Limbs k F)
     (fullBits challBits : Nat) (hle : challBits ≤ fullBits)
@@ -719,6 +733,7 @@ caller's obligations. -/
   cycleNovaNIFSVerifyCheckedWith hr w mLimbs fullBits challBits hle
     (assertOnCurve b)
     (assertLimbsCanonicalFast w mLimbs)
+    (assertStrictBoundFast fullBits (min (PrimeField.modulus F) (limbsToNat w mLimbs) - 2 ^ challBits))
     (poseidonPermCompactGadget params)
     (toBitsCanonicalFast fullBits)
     (limbsOfBits k w)
