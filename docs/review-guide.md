@@ -10,6 +10,19 @@ A per-commit checklist of the top-level items that warrant human verification an
 
 ---
 
+## [RG-6] Complete Milestone I Nova protocol security proofs (I2–I4) (2026-12-09)
+
+Discharges all `63` remaining `sorry` obligations (`70/70` top-level theorems proved) across Waves `I2`–`I4`, completing Milestone `I` (`D17`–`D30`).
+
+- **Wave `I2`–`I4` proof commits (`f46e6b6`..`7b32ea0`, `proofs/BellaNovaProofs/Nova/Protocol/`)**:
+  Verify the 9 module proof commits in topological order: `PedersenSecurity` (`f46e6b6`, 7/7), `NIFSSecurity` (`25f0777`, 6/6), `IPASecurity` (`3eee8c3`, 4/4), `Completeness` (`1d2be33`, 6/6), `SpartanSecurity` (`9e79cfe`, 3/3), `ROMZK` (`0c08b5f`, 1/1), `TranscriptROM` (`ba0aa57`, 17/17), `Composition` (`8414dcd`, 8/8), and `ROMSoundness` (`7b32ea0`, 11/11).
+- **Strict spec preservation & runtime isolation (`git diff 0c675d3..7b32ea0`)**:
+  Verify zero edits to `BellaNova/`, `BellaNovaTests/`, or `proofs/BellaNovaProofs/Nova/Protocol/{Foundations,Defs,Spec}.lean`; verify that across all 9 wave modules only the `63` `-  sorry` lines were removed (all tentative `D27` call/error constants proved as stated without adjustment); and note the 4 `set_option linter.unusedVariables false in` annotations immediately preceding the unchanged `{pallas,vesta}_{ipa,spartan}_rom_knowledge_soundness` declarations in `ROMSoundness.lean` so their existing non-dependent `(hU : ...) (hUS : ...)` spec binders pass `--wfail` without altering theorem signatures.
+- **Private `Internal/` helper submodules (`proofs/BellaNovaProofs/Nova/Protocol/Internal/`)**:
+  Verify the 12 helper submodules (`ROMSoundness{Core,Stage4,Stage4Err,IPA,Spartan}` and `Composition{Core,Calls,Prefill,Stage4Err,SpartanErr,SpartanStages,Final}`) are imported exclusively via private `import` (never `public import`) inside `ROMSoundness.lean` and `Composition.lean`, preserving `Nova/Protocol/Spec.lean`'s public API unchanged.
+- **Trusted-boundary & full-build audit (`D16`)**:
+  Confirm `lake build --wfail && lake test` (`88` jobs, all tests passed), `cd proofs && lake build --wfail` (`7,302` jobs, `0` warnings, `0` sorries), `#print axioms` on all `70/70` public theorems strictly $\subseteq$ `[propext, Classical.choice, Quot.sound]`, and zero `sorry` / `admit` / `native_decide` / `bv_decide` / custom `axiom` / `maxHeartbeats` / `maxRecDepth` in code.
+
 ## [RG-5] Lock D22 Spec Wave decisions (D23–D30), unify on NovaROSpec, and add sampled-basis DLog reduction (2026-12-08)
 
 Finalizes and approves the `D22` Spec Wave gate (`D23`–`D30`), clearing all open questions before launching the `I2`–`I4` proof swarm.

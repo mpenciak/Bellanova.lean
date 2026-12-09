@@ -14,4 +14,4 @@ All Milestone `I` Spec Wave choices and open questions have been confirmed and p
 
 ## Open
 
-*(None blocking the `I2`–`I4` proof swarm. Deferred post-`I4` enhancements—wire-reading `AugmentedDecoder` + per-step advice `UserH`, standalone uncompressed `RecursiveSNARK` Theorem 1 / size, curve group-order certificates, and performance extensions—are tracked in [TODO.md](TODO.md).)*
+*(None — Milestone `I` (`I1`–`I4`) is complete. Deferred post-`I4` enhancements—wire-reading `AugmentedDecoder` + per-step advice `UserH`, standalone uncompressed `RecursiveSNARK` Theorem 1 / size, curve group-order certificates, and performance extensions—are tracked in [TODO.md](TODO.md).)*
