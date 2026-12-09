@@ -6,6 +6,8 @@ public import BellaNovaProofs.Nova.Protocol.TranscriptROM
 public import BellaNovaProofs.Nova.Protocol.Completeness
 public import BellaNovaProofs.Nova.Protocol.ROMSoundness
 public import BellaNovaProofs.Nova.Protocol.ROMZK
+import all BellaNova.Nova.IVC
+import BellaNovaProofs.Nova.Protocol.Internal.CompositionFinal
 
 /-!
 # End-to-End Nova IVC & `CompressedSNARK` Knowledge Soundness and Zero-Knowledge (`I4`)
@@ -271,7 +273,73 @@ theorem compressedSNARK_compressionBoundary_rom_knowledge_soundness (arity Q : N
           (Nat × Vector VestaFp arity × ErasedCompressedSNARK arity)
           (CompressionBoundaryOutcome shapePrimary.ipaKeySize shapeSecondary.ipaKeySize),
       CompressionBoundaryRewinderSpec arity Q rewinder := by
-  sorry
+  let toIntErased : ErasedCompressedSNARK arity → CompositionInternal.ErasedCompressedSNARK arity :=
+    fun e =>
+      { zi := e.zi, ri1 := e.ri1, ri2 := e.ri2,
+        rU1_u := e.rU1_u, rU1_x := e.rU1_x,
+        rU2_u := e.rU2_u, rU2_x := e.rU2_x,
+        l_u2_x := e.l_u2_x,
+        zkPrimU2_u := e.zkPrimU2_u, zkPrimU2_x := e.zkPrimU2_x,
+        zkSecU2_u := e.zkSecU2_u, zkSecU2_x := e.zkSecU2_x,
+        snarkPrimary := e.snarkPrimary, snarkSecondary := e.snarkSecondary }
+  let toIntProj : Nat × Vector VestaFp arity × ErasedCompressedSNARK arity →
+      CompositionInternal.BoundaryProj arity :=
+    fun (ns, z0, ep) => (ns, z0, toIntErased ep)
+  let fromIntOutcome : ∀ {kPrim kSec : Nat},
+      CompositionInternal.CompressionBoundaryOutcome kPrim kSec →
+      CompressionBoundaryOutcome kPrim kSec
+    | _, _, .boundaryWitnesses rW1 rW2 l_w2 => .boundaryWitnesses rW1 rW2 l_w2
+    | _, _, .pallasDLR c => .pallasDLR c
+    | _, _, .vestaDLR c => .vestaDLR c
+  have hGameEq : ∀ {UserH : Type} (pp : PublicParams arity UserH)
+      (prover : OracleComp (unifSpec + NovaROSpec)
+        (Nat × Vector VestaFp arity × CompressedSNARK arity)),
+      ((Option.map fun (full, p1, qs) => (full, toIntProj p1, qs)) <$>
+        compressedSNARKROMGame pp prover) =
+      CompositionInternal.compressedSNARKROMGame pp prover := by
+    intro UserH pp prover
+    unfold compressedSNARKROMGame CompositionInternal.compressedSNARKROMGame
+    rw [map_bind]; congr 1; funext ⟨numSteps, z0, p⟩
+    rw [map_bind]; congr 1; funext ⟨ok, forkQs⟩
+    rw [map_pure]
+    cases ok <;> rfl
+  refine ⟨fun shapePrimary shapeSecondary =>
+    CompositionInternal.mapRewinder toIntProj fromIntOutcome
+      (CompositionInternal.compressionBoundaryRewinder arity Q shapePrimary shapeSecondary), ?_⟩
+  refine ⟨?_, ?_⟩
+  · intro UserH pp prover hQ
+    rw [CompositionInternal.runROMExtractionExperiment_mapRewinder, hGameEq]
+    rw [Rewinding.expectedCalls_eq_lintegral_counter, Functor.map_map]
+    change (∫⁻ n : Nat, (n : ℝ≥0∞) ∂𝒟[Prod.snd <$> _]) ≤ _
+    rw [← Rewinding.expectedCalls_eq_lintegral_counter]
+    exact CompositionInternal.compressionBoundaryRewinder_expectedCalls_le pp prover hQ
+  · intro UserH pp hGen uPallas hUP uVesta hUV prover hQ
+    unfold boundaryExperiment
+    rw [CompositionInternal.runROMExtractionExperiment_mapRewinder, hGameEq,
+      CompositionInternal.prEvent_map_eq, CompositionInternal.prEvent_map_eq]
+    have hPredEq :
+        (fun r : (Option (Nat × Vector VestaFp arity × CompressedSNARK arity) ×
+            Option (CompositionInternal.CompressionBoundaryOutcome
+              pp.shapePrimary.ipaKeySize pp.shapeSecondary.ipaKeySize)) × Nat =>
+          r.1.1.isSome ∧ ¬ boundaryRunExtracted hGen uPallas uVesta (r.1.1, r.1.2.map fromIntOutcome)) =
+        (fun r : (Option (Nat × Vector VestaFp arity × CompressedSNARK arity) ×
+            Option (CompositionInternal.CompressionBoundaryOutcome
+              pp.shapePrimary.ipaKeySize pp.shapeSecondary.ipaKeySize)) × Nat =>
+          r.1.1.isSome ∧ ¬ CompositionInternal.boundaryRunExtracted hGen uPallas uVesta r.1) := by
+      funext ⟨⟨r1, r2⟩, _⟩
+      cases r1 with
+      | none => rfl
+      | some _ =>
+          cases r2 with
+          | none => rfl
+          | some out =>
+              cases out <;> rfl
+    have hRes := CompositionInternal.compressionBoundaryRewinder_extraction_fails_le
+      (Q := Q) hGen hUP hUV prover hQ
+    unfold CompositionInternal.boundaryExperiment at hRes
+    rw [CompositionInternal.prEvent_map_eq] at hRes
+    simpa only [Function.comp_def, hPredEq, compressedSNARKTheorem4ROMError,
+      CompositionInternal.compressedSNARKTheorem4ROMError] using hRes
 
 /-- Validated `CompressedSNARK` compression-boundary bundle `(numSteps, z0, proof, rW1, rW2, l_w2)`
 extracted by a compression-boundary rewinder. -/
@@ -472,6 +540,49 @@ structure IVCNIFSKnowledgeAssumption {arity : Nat} {UserH : Type}
 bundle of depth at most `N` stops at an unopened fold claim with probability at most `2 * N * ε_nifs`
 (at most `N` Pallas folds and `N - 1` Vesta folds, each failing with probability `≤ ε_nifs`). The
 bound is linear in the depth bound `N`; `N` must be fixed in advance, as in the paper. -/
+private lemma boundaryUnwindKind_foldFail_bounds {arity : Nat} {UserH : Type}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    {dec : AugmentedDecoder stepSpec pp}
+    {res : BoundaryRun arity pp.shapePrimary.ipaKeySize pp.shapeSecondary.ipaKeySize ×
+      NIFSOpeningOracle}
+    {N j : Nat}
+    (hDepth : ∃ s, res.1.1 = some s ∧ s.1 ≤ N)
+    (hFail : boundaryUnwindKind dec res = .pallasFoldFail j ∨
+      boundaryUnwindKind dec res = .vestaFoldFail j) :
+    j ∈ Finset.Icc 1 N := by
+  rcases hDepth with ⟨s, hs, hsN⟩
+  dsimp only [boundaryUnwindKind] at hFail
+  cases hb : boundaryRunBundle? res.1 with
+  | none =>
+      rcases hFail with h | h <;> simp [hb] at h
+  | some b =>
+      have hb_num : b.numSteps ≤ N := by
+        rcases res with ⟨⟨_ | ⟨numSteps, z0, p⟩, _ | (⟨rW1, rW2, l_w2⟩ | _ | _)⟩, oracle⟩ <;>
+          simp [boundaryRunBundle?] at hb
+        subst hb
+        simp only [Option.some.injEq] at hs
+        simpa [← hs] using hsN
+      cases hu : unwindBoundaryBundle dec res.2 b with
+      | none =>
+          rcases hFail with h | h <;> simp [hb, hu] at h
+      | some out =>
+          rcases out with ⟨_, _⟩ | ⟨idx, hidx, _, _, _⟩ | ⟨idx, hidx, _, _, _⟩ |
+            ⟨idx, hidx, _, _⟩ | ⟨idx, hidx, _, _⟩
+          · rcases hFail with h | h <;> simp [hb, hu] at h
+          · rcases hFail with h | h <;> simp [hb, hu] at h
+          · rcases hFail with h | h <;> simp [hb, hu] at h
+          · rcases hFail with h | h
+            · simp [hb, hu] at h
+              subst h
+              exact Finset.mem_Icc.mpr ⟨hidx.1, le_trans hidx.2 hb_num⟩
+            · simp [hb, hu] at h
+          · rcases hFail with h | h
+            · simp [hb, hu] at h
+            · simp [hb, hu] at h
+              subst h
+              exact Finset.mem_Icc.mpr ⟨hidx.1, le_trans hidx.2 hb_num⟩
+
 theorem ivc_unwinding_foldFail_le {arity : Nat} {UserH : Type}
     {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
     {pp : PublicParams arity UserH}
@@ -485,7 +596,25 @@ theorem ivc_unwinding_foldFail_le {arity : Nat} {UserH : Type}
       ∃ j, boundaryUnwindKind dec res = .pallasFoldFail j ∨
            boundaryUnwindKind dec res = .vestaFoldFail j] ≤
       2 * (N : ℝ≥0∞) * ε_nifs := by
-  sorry
+  refine le_trans (prEvent_mono hNIFS.run _
+      (fun res => ∃ j ∈ Finset.Icc 1 N,
+        boundaryUnwindKind dec res = .pallasFoldFail j ∨
+        boundaryUnwindKind dec res = .vestaFoldFail j)
+      fun res hres => ?_) ?_
+  · rcases hres with ⟨hDepth, j, hFail⟩
+    exact ⟨j, boundaryUnwindKind_foldFail_bounds hDepth hFail, hFail⟩
+  refine le_trans (prEvent_exists_finset_le (Finset.Icc 1 N) hNIFS.run _) ?_
+  calc ∑ j ∈ Finset.Icc 1 N,
+        Pr{let res ← hNIFS.run}[
+          boundaryUnwindKind dec res = .pallasFoldFail j ∨
+          boundaryUnwindKind dec res = .vestaFoldFail j]
+      ≤ ∑ _j ∈ Finset.Icc 1 N, (ε_nifs + ε_nifs) := by
+          refine Finset.sum_le_sum fun j _ => ?_
+          exact le_trans (prEvent_or_le hNIFS.run _ _)
+            (add_le_add (hNIFS.pallas_err j) (hNIFS.vesta_err j))
+    _ = 2 * (N : ℝ≥0∞) * ε_nifs := by
+          simp only [Finset.sum_const, Nat.card_Icc, Nat.add_sub_cancel, nsmul_eq_mul]
+          ring
 
 /-- Explicit Primary Poseidon `CollisionResistance.CRAdversary` reduction induced by an
 `IVCNIFSKnowledgeAssumption` (`crPrimOfEndToEnd`): outputs the Primary IVC-hash collision found by
@@ -612,7 +741,133 @@ theorem compressedSNARK_endToEnd_knowledge_soundness
         (∃ s, res.1.1 = some s ∧ s.1 ≤ N) ∧ boundaryUnwindKind dec res ≠ .preValidTrace] ≤
       endToEndKnowledgeError hGen uPallas uVesta Q N prover
         (rewinder pp.shapePrimary pp.shapeSecondary) hNIFS := by
-  sorry
+  have hDet :
+      Pr{let res ← hNIFS.run}[
+          (∃ s, res.1.1 = some s ∧ s.1 ≤ N) ∧ boundaryUnwindKind dec res ≠ .preValidTrace] ≤
+        Pr{let res ← hNIFS.run}[res.1.1.isSome ∧ ¬ boundaryRunExtracted hGen uPallas uVesta res.1] +
+        Pr{let res ← hNIFS.run}[
+          ∃ out, res.1.2 = some out ∧ boundaryOutcomeIsDLR hGen uPallas uVesta out] +
+        Pr{let res ← hNIFS.run}[
+          (∃ s, res.1.1 = some s ∧ s.1 ≤ N) ∧
+          ∃ j, boundaryUnwindKind dec res = .pallasFoldFail j ∨
+               boundaryUnwindKind dec res = .vestaFoldFail j] +
+        Pr{let res ← hNIFS.run}[boundaryUnwindKind dec res = .primaryCollision] +
+        Pr{let res ← hNIFS.run}[boundaryUnwindKind dec res = .secondaryCollision] := by
+    refine le_trans (prEvent_mono hNIFS.run _
+      (fun res =>
+        ((((res.1.1.isSome ∧ ¬ boundaryRunExtracted hGen uPallas uVesta res.1) ∨
+           (∃ out, res.1.2 = some out ∧ boundaryOutcomeIsDLR hGen uPallas uVesta out)) ∨
+          ((∃ s, res.1.1 = some s ∧ s.1 ≤ N) ∧
+            ∃ j, boundaryUnwindKind dec res = .pallasFoldFail j ∨
+                 boundaryUnwindKind dec res = .vestaFoldFail j)) ∨
+         boundaryUnwindKind dec res = .primaryCollision) ∨
+        boundaryUnwindKind dec res = .secondaryCollision)
+      fun res hres => ?_) ?_
+    · rcases hres with ⟨⟨s, hs, hsN⟩, hNe⟩
+      have hIsSome : res.1.1.isSome = true := by simp [hs]
+      cases hk : boundaryUnwindKind dec res with
+      | preValidTrace => exact absurd hk hNe
+      | noValidBundle =>
+          by_cases hExt : boundaryRunExtracted hGen uPallas uVesta res.1
+          · left; left; left; right
+            rcases res with ⟨⟨_ | s', _ | out⟩, oracle⟩
+            · simp at hs
+            · simp at hs
+            · simp [boundaryRunExtracted] at hExt
+            · simp only [Option.some.injEq] at hs
+              subst hs
+              cases out with
+              | boundaryWitnesses rW1 rW2 l_w2 =>
+                  simp only [boundaryRunExtracted] at hExt
+                  dsimp only [boundaryUnwindKind, boundaryRunBundle?] at hk
+                  cases hU : unwindBoundaryBundle dec oracle
+                    ⟨s'.1, s'.2.1, s'.2.2, rW1, rW2, l_w2⟩ with
+                  | none => simp [unwindBoundaryBundle, hExt] at hU
+                  | some out =>
+                      rw [hU] at hk
+                      cases out <;> cases hk
+              | pallasDLR c =>
+                  simp only [boundaryRunExtracted] at hExt
+                  exact ⟨_, rfl, hExt⟩
+              | vestaDLR c =>
+                  simp only [boundaryRunExtracted] at hExt
+                  exact ⟨_, rfl, hExt⟩
+          · exact Or.inl (Or.inl (Or.inl (Or.inl ⟨hIsSome, hExt⟩)))
+      | primaryCollision => exact Or.inl (Or.inr rfl)
+      | secondaryCollision => exact Or.inr rfl
+      | pallasFoldFail j => exact Or.inl (Or.inl (Or.inr ⟨⟨s, hs, hsN⟩, j, Or.inl rfl⟩))
+      | vestaFoldFail j => exact Or.inl (Or.inl (Or.inr ⟨⟨s, hs, hsN⟩, j, Or.inr rfl⟩))
+    refine le_trans (prEvent_or_le _ _ _) (add_le_add ?_ le_rfl)
+    refine le_trans (prEvent_or_le _ _ _) (add_le_add ?_ le_rfl)
+    refine le_trans (prEvent_or_le _ _ _) (add_le_add ?_ le_rfl)
+    exact prEvent_or_le _ _ _
+  have h1 : Pr{let res ← hNIFS.run}[res.1.1.isSome ∧ ¬ boundaryRunExtracted hGen uPallas uVesta res.1] ≤
+      compressedSNARKTheorem4ROMError pp Q := by
+    have hm := EvalDistEq.prEvent_eq hNIFS.marginal_eq
+      (fun r => r.1.isSome ∧ ¬ boundaryRunExtracted hGen uPallas uVesta r)
+    simp only [prEvent_norm] at hm
+    rw [hm]
+    exact _hRew.extraction_fails_le hGen _hUP _hUV prover _hQ
+  have h2 : Pr{let res ← hNIFS.run}[
+        ∃ out, res.1.2 = some out ∧ boundaryOutcomeIsDLR hGen uPallas uVesta out] =
+      Pr{let r ← boundaryExperiment pp prover (rewinder pp.shapePrimary pp.shapeSecondary)}[
+        ∃ out, r.2 = some out ∧ boundaryOutcomeIsDLR hGen uPallas uVesta out] := by
+    have hm := EvalDistEq.prEvent_eq hNIFS.marginal_eq
+      (fun r => ∃ out, r.2 = some out ∧ boundaryOutcomeIsDLR hGen uPallas uVesta out)
+    simpa [prEvent_norm] using hm
+  have h3 : Pr{let res ← hNIFS.run}[
+        (∃ s, res.1.1 = some s ∧ s.1 ≤ N) ∧
+        ∃ j, boundaryUnwindKind dec res = .pallasFoldFail j ∨
+             boundaryUnwindKind dec res = .vestaFoldFail j] ≤
+      2 * (N : ℝ≥0∞) * ε_nifs :=
+    ivc_unwinding_foldFail_le hNIFS N
+  have h4 : Pr{let res ← hNIFS.run}[boundaryUnwindKind dec res = .primaryCollision] ≤
+      CollisionResistance.crAdvantage primaryIVCHashVal (crPrimOfEndToEnd hNIFS) := by
+    simp only [CollisionResistance.crAdvantage, CollisionResistance.crExperiment, crPrimOfEndToEnd,
+      ← prEvent_eq_evalDist_singleton, prEvent_norm]
+    refine prEvent_mono _ _ _ fun res hres => ?_
+    dsimp only [boundaryUnwindKind] at hres
+    cases hb : boundaryRunBundle? res.1 with
+    | none => simp [hb] at hres
+    | some b =>
+        cases hu : unwindBoundaryBundle dec res.2 b with
+        | none => simp [hb, hu] at hres
+        | some out =>
+            cases out with
+            | primaryCollision _ _ expected extracted hcoll =>
+                simpa [hb, hu, PrimaryHashCollision] using hcoll
+            | _ => simp [hb, hu] at hres
+  have h5 : Pr{let res ← hNIFS.run}[boundaryUnwindKind dec res = .secondaryCollision] ≤
+      CollisionResistance.crAdvantage secondaryIVCHashVal (crSecOfEndToEnd hNIFS) := by
+    simp only [CollisionResistance.crAdvantage, CollisionResistance.crExperiment, crSecOfEndToEnd,
+      ← prEvent_eq_evalDist_singleton, prEvent_norm]
+    refine prEvent_mono _ _ _ fun res hres => ?_
+    dsimp only [boundaryUnwindKind] at hres
+    cases hb : boundaryRunBundle? res.1 with
+    | none => simp [hb] at hres
+    | some b =>
+        cases hu : unwindBoundaryBundle dec res.2 b with
+        | none => simp [hb, hu] at hres
+        | some out =>
+            cases out with
+            | secondaryCollision _ _ expected extracted hcoll =>
+                simpa [hb, hu, SecondaryHashCollision] using hcoll
+            | _ => simp [hb, hu] at hres
+  calc Pr{let res ← hNIFS.run}[
+          (∃ s, res.1.1 = some s ∧ s.1 ≤ N) ∧ boundaryUnwindKind dec res ≠ .preValidTrace]
+      ≤ _ := hDet
+    _ ≤ compressedSNARKTheorem4ROMError pp Q +
+          Pr{let r ← boundaryExperiment pp prover (rewinder pp.shapePrimary pp.shapeSecondary)}[
+            ∃ out, r.2 = some out ∧ boundaryOutcomeIsDLR hGen uPallas uVesta out] +
+          2 * (N : ℝ≥0∞) * ε_nifs +
+          CollisionResistance.crAdvantage primaryIVCHashVal (crPrimOfEndToEnd hNIFS) +
+          CollisionResistance.crAdvantage secondaryIVCHashVal (crSecOfEndToEnd hNIFS) := by
+        rw [h2]
+        exact add_le_add (add_le_add (add_le_add (add_le_add h1 le_rfl) h3) h4) h5
+    _ = endToEndKnowledgeError hGen uPallas uVesta Q N prover
+          (rewinder pp.shapePrimary pp.shapeSecondary) hNIFS := by
+        dsimp only [endToEndKnowledgeError]
+        ring
 
 /-- **Relational Soundness Corollary of Theorem 3.4B (`StepChain`)**: in the **real** acceptance
 experiment, the probability that the verifier accepts a statement `(numSteps, z0, p.zi)` with
@@ -648,7 +903,21 @@ theorem compressedSNARK_endToEnd_soundness
           ¬ StepChain stepSpec.post numSteps z0 p.zi] ≤
       endToEndKnowledgeError hGen uPallas uVesta Q N prover
         (rewinder pp.shapePrimary pp.shapeSecondary) hNIFS := by
-  sorry
+  have hMarg :
+      (fun res => res.1.1) <$> hNIFS.run =ᵈ runCompressedSNARKROMGame pp prover := by
+    have h1 := EvalDistEq.map hNIFS.marginal_eq Prod.fst
+    have h2 := boundaryExperiment_reference_marginal pp prover (rewinder pp.shapePrimary pp.shapeSecondary)
+    simpa [Functor.map_map] using h1.trans h2
+  rw [← hMarg.prEvent_eq]
+  simp only [prEvent_norm]
+  refine le_trans (prEvent_mono _ _ _ fun res hres => ?_)
+    (compressedSNARK_endToEnd_knowledge_soundness dec hGen _hUP _hUV Q N _hRew prover _hQ hNIFS)
+  rcases hres with ⟨numSteps, z0, p, hs, hsN, hPre0, hNotChain⟩
+  refine ⟨⟨(numSteps, z0, p), hs, hsN⟩, fun hKind => ?_⟩
+  obtain ⟨numSteps', z0', p', hs', hChain⟩ := stepChain_of_boundaryUnwindKind hPrePres hKind
+  rw [hs] at hs'
+  cases hs'
+  exact hNotChain (hChain hPre0).2
 
 /-- **Trivial-Precondition Paper-Parity Corollary (`D30`, `Q6`)**: when `stepSpec.pre` holds
 unconditionally (`∀ z, stepSpec.pre z`, e.g. `stepSpec.pre := fun _ => True`), the precondition
@@ -772,6 +1041,28 @@ noncomputable def sampledBasisVestaDLogAdversary {arity : Nat} {UserH : Type}
       (fun | .vestaDLR c => some c | _ => none)
       gS Y
 
+private lemma prEvent_bind_mono_prop {α : Type} (mx : ProbComp α) (f g : α → ProbComp Prop)
+    (h : ∀ a, prEvent (f a) ≤ prEvent (g a)) :
+    prEvent (mx >>= f) ≤ prEvent (mx >>= g) := by
+  let _ : MeasurableSpace α := ⊤
+  rw [prEvent_bind_of_discrete, prEvent_bind_of_discrete]
+  exact MeasureTheory.lintegral_mono h
+
+private lemma prEvent_bind_le_add_const_prop {α : Type}
+    (mx : ProbComp α) (f g : α → ProbComp Prop) (c : ℝ≥0∞)
+    (h : ∀ a, prEvent (f a) ≤ prEvent (g a) + c) :
+    prEvent (mx >>= f) ≤ prEvent (mx >>= g) + c := by
+  let _ : MeasurableSpace α := ⊤
+  rw [prEvent_bind_of_discrete, prEvent_bind_of_discrete]
+  calc ∫⁻ a, prEvent (f a) ∂evalDist mx
+      ≤ ∫⁻ a, (prEvent (g a) + c) ∂evalDist mx := MeasureTheory.lintegral_mono h
+    _ = (∫⁻ a, prEvent (g a) ∂evalDist mx) + ∫⁻ _a, c ∂evalDist mx :=
+        MeasureTheory.lintegral_add_right _ measurable_const
+    _ = (∫⁻ a, prEvent (g a) ∂evalDist mx) + c * evalDist mx Set.univ := by
+        rw [MeasureTheory.lintegral_const]
+    _ ≤ (∫⁻ a, prEvent (g a) ∂evalDist mx) + c :=
+        add_le_add le_rfl (mul_le_of_le_one_right' (evalDist_apply_univ_le_one mx))
+
 /-- **Sampled-Basis `CompressedSNARK` DLR → `DiffieHellman.dlogExperiment` Bound (`D29`, `Q5`)**:
 when the commitment keys `(ckPrimary, ckSecondary)` are sampled uniformly on Pallas and Vesta with
 the concrete IPA generators `(uPallas, uVesta)` kept fixed (`deriveU? = some ...`, non-zero), the
@@ -822,7 +1113,208 @@ theorem compressedSNARK_sampledBasis_dlr_le_dlog {arity : Nat} {UserH : Type}
           (sampledBasisVestaDLogAdversary pp0 hOrdP hOrdS uPallasW mkProver rewinder)}[
           b = true] +
         1 / (Pasta.p : ℝ≥0∞) := by
-  sorry
+  let _ : Module VestaFp Pallas.PallasCurve := FieldModel.moduleOfOrderDvd hOrdP
+  let _ : Module PallasFp Vesta.VestaCurve := FieldModel.moduleOfOrderDvd hOrdS
+  let uPallasW := uPallas.toWeierstrass hUPOn
+  let uVestaW := uVesta.toWeierstrass hUVOn
+  let mkBasisP : (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp) →
+      Option (Fin pp0.shapePrimary.ipaKeySize) ⊕ Unit → Pallas.PallasCurve := fun x => fun
+    | .inl i => x i • uPallasW
+    | .inr () => uPallasW
+  let mkBasisS : (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp) →
+      Option (Fin pp0.shapeSecondary.ipaKeySize) ⊕ Unit → Vesta.VestaCurve := fun y => fun
+    | .inl j => y j • uVestaW
+    | .inr () => uVestaW
+  let runPair := do
+    let x ← $ᵗ (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp)
+    let y ← $ᵗ (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp)
+    let pp := publicParamsWithSampledBases pp0 (mkBasisP x) (mkBasisS y)
+    let ((_, out?), _) ←
+      runROMExtractionExperiment projNovaROAns (compressedSNARKROMGame pp (mkProver pp)) rewinder
+    pure (x, y, out?)
+  have hSplit :
+      Pr{let hit ← do
+           let x ← $ᵗ (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp)
+           let y ← $ᵗ (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp)
+           let basisP : Option (Fin pp0.shapePrimary.ipaKeySize) ⊕ Unit → Pallas.PallasCurve := fun
+             | .inl i => x i • uPallasW
+             | .inr () => uPallasW
+           let basisS : Option (Fin pp0.shapeSecondary.ipaKeySize) ⊕ Unit → Vesta.VestaCurve := fun
+             | .inl j => y j • uVestaW
+             | .inr () => uVestaW
+           let pp := publicParamsWithSampledBases pp0 basisP basisS
+           let (_, out?) ← boundaryExperiment pp (mkProver pp) rewinder
+           pure (match out? with
+             | some (.pallasDLR c) =>
+                 decide (c ≠ 0 ∧ DiscreteLogRelation.representationEval basisP c = 0)
+             | some (.vestaDLR c) =>
+                 decide (c ≠ 0 ∧ DiscreteLogRelation.representationEval basisS c = 0)
+             | _ => false)}[hit = true] ≤
+        Pr{let xyOut ← runPair}[
+          match xyOut.2.2 with
+          | some (.pallasDLR c) =>
+              c ≠ 0 ∧ ∑ j, c j • mkBasisP xyOut.1 j = 0
+          | _ => false] +
+        Pr{let xyOut ← runPair}[
+          match xyOut.2.2 with
+          | some (.vestaDLR c) =>
+              c ≠ 0 ∧ ∑ j, c j • mkBasisS xyOut.2.1 j = 0
+          | _ => false] := by
+    have hLeOr :
+        Pr{let hit ← do
+             let x ← $ᵗ (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp)
+             let y ← $ᵗ (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp)
+             let basisP : Option (Fin pp0.shapePrimary.ipaKeySize) ⊕ Unit → Pallas.PallasCurve := fun
+               | .inl i => x i • uPallasW
+               | .inr () => uPallasW
+             let basisS : Option (Fin pp0.shapeSecondary.ipaKeySize) ⊕ Unit → Vesta.VestaCurve := fun
+               | .inl j => y j • uVestaW
+               | .inr () => uVestaW
+             let pp := publicParamsWithSampledBases pp0 basisP basisS
+             let (_, out?) ← boundaryExperiment pp (mkProver pp) rewinder
+             pure (match out? with
+               | some (.pallasDLR c) =>
+                   decide (c ≠ 0 ∧ DiscreteLogRelation.representationEval basisP c = 0)
+               | some (.vestaDLR c) =>
+                   decide (c ≠ 0 ∧ DiscreteLogRelation.representationEval basisS c = 0)
+               | _ => false)}[hit = true] ≤
+          Pr{let xyOut ← runPair}[
+            (match xyOut.2.2 with
+             | some (.pallasDLR c) => c ≠ 0 ∧ ∑ j, c j • mkBasisP xyOut.1 j = 0
+             | _ => false) ∨
+            (match xyOut.2.2 with
+             | some (.vestaDLR c) => c ≠ 0 ∧ ∑ j, c j • mkBasisS xyOut.2.1 j = 0
+             | _ => false)] := by
+      simp only [boundaryExperiment, runPair, prEvent_norm]
+      refine prEvent_bind_mono_prop _ _ _ fun x => ?_
+      refine prEvent_bind_mono_prop _ _ _ fun y => ?_
+      refine prEvent_mono _ _ _ fun r hr => ?_
+      rcases r with ⟨⟨_, _ | out⟩, _⟩
+      · simp at hr
+      · cases out with
+        | boundaryWitnesses => simp at hr
+        | pallasDLR c =>
+            left
+            simpa [DiscreteLogRelation.representationEval, mkBasisP] using hr
+        | vestaDLR c =>
+            right
+            simpa [DiscreteLogRelation.representationEval, mkBasisS] using hr
+    exact hLeOr.trans (prEvent_or_le runPair _ _)
+  have hPallas :
+      Pr{let xyOut ← runPair}[
+        match xyOut.2.2 with
+        | some (.pallasDLR c) => c ≠ 0 ∧ ∑ j, c j • mkBasisP xyOut.1 j = 0
+        | _ => false] ≤
+      Pr{let b ← DiffieHellman.dlogExperiment uPallasW
+          (sampledBasisPallasDLogAdversary pp0 hOrdP hOrdS uVestaW mkProver rewinder)}[
+          b = true] +
+        1 / (Pasta.q : ℝ≥0∞) := by
+    have hSwapL :
+        (do
+          let x ← $ᵗ (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp)
+          let y ← $ᵗ (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp)
+          let pp := publicParamsWithSampledBases pp0 (mkBasisP x) (mkBasisS y)
+          let ((_, out?), _) ←
+            runROMExtractionExperiment projNovaROAns
+              (compressedSNARKROMGame pp (mkProver pp)) rewinder
+          pure (x, y, out?)) =ᵈ
+        (do
+          let y ← $ᵗ (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp)
+          let x ← $ᵗ (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp)
+          let pp := publicParamsWithSampledBases pp0 (mkBasisP x) (mkBasisS y)
+          let ((_, out?), _) ←
+            runROMExtractionExperiment projNovaROAns
+              (compressedSNARKROMGame pp (mkProver pp)) rewinder
+          pure (x, y, out?)) :=
+      OracleComp.EvalDistEq.bind_bind_swap _ _ _
+    have hSwapR :
+        DiffieHellman.dlogExperiment uPallasW
+          (sampledBasisPallasDLogAdversary pp0 hOrdP hOrdS uVestaW mkProver rewinder) =ᵈ
+        (do
+          let y ← $ᵗ (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp)
+          DiffieHellman.dlogExperiment uPallasW
+            (dlogAdversaryOfFixedUROMExperiment projNovaROAns
+              (fun basisP =>
+                let pp := publicParamsWithSampledBases pp0 basisP (mkBasisS y)
+                compressedSNARKROMGame pp (mkProver pp))
+              rewinder
+              (fun | .pallasDLR c => some c | _ => none))) := by
+      dsimp only [DiffieHellman.dlogExperiment, sampledBasisPallasDLogAdversary, mkBasisS]
+      simp only [bind_assoc]
+      exact OracleComp.EvalDistEq.bind_bind_swap ($ᵗ VestaFp) _ _
+    rw [show Pr{let xyOut ← runPair}[
+        match xyOut.2.2 with
+        | some (.pallasDLR c) => c ≠ 0 ∧ ∑ j, c j • mkBasisP xyOut.1 j = 0
+        | _ => false] =
+      Pr{let xyOut ← (do
+          let y ← $ᵗ (Option (Fin pp0.shapeSecondary.ipaKeySize) → PallasFp)
+          let x ← $ᵗ (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp)
+          let pp := publicParamsWithSampledBases pp0 (mkBasisP x) (mkBasisS y)
+          let ((_, out?), _) ←
+            runROMExtractionExperiment projNovaROAns
+              (compressedSNARKROMGame pp (mkProver pp)) rewinder
+          pure (x, y, out?))}[
+        match xyOut.2.2 with
+        | some (.pallasDLR c) => c ≠ 0 ∧ ∑ j, c j • mkBasisP xyOut.1 j = 0
+        | _ => false] from hSwapL.prEvent_eq _]
+    rw [hSwapR.prEvent_eq]
+    simp only [prEvent_norm]
+    refine prEvent_bind_le_add_const_prop _ _ _ (1 / (Pasta.q : ℝ≥0∞)) fun y => ?_
+    have hFix := romExtraction_dlrHit_fixedU_le_dlogExperiment projNovaROAns
+      (fun basisP =>
+        let pp := publicParamsWithSampledBases pp0 basisP (mkBasisS y)
+        compressedSNARKROMGame pp (mkProver pp))
+      rewinder
+      (fun | .pallasDLR c => some c | _ => none)
+      uPallasW hUPNe
+    simp only [prEvent_norm, card_vestaFp] at hFix
+    refine le_trans (le_of_eq ?_) hFix
+    dsimp only [mkBasisP]
+    refine congrArg prEvent (bind_congr fun x => congrArg (fun f => f <$> _) (funext fun r => ?_))
+    rcases r with ⟨⟨_, _ | out⟩, _⟩ <;> simp
+    cases out <;> simp
+  have hVesta :
+      Pr{let xyOut ← runPair}[
+        match xyOut.2.2 with
+        | some (.vestaDLR c) => c ≠ 0 ∧ ∑ j, c j • mkBasisS xyOut.2.1 j = 0
+        | _ => false] ≤
+      Pr{let b ← DiffieHellman.dlogExperiment uVestaW
+          (sampledBasisVestaDLogAdversary pp0 hOrdP hOrdS uPallasW mkProver rewinder)}[
+          b = true] +
+        1 / (Pasta.p : ℝ≥0∞) := by
+    have hSwapR :
+        DiffieHellman.dlogExperiment uVestaW
+          (sampledBasisVestaDLogAdversary pp0 hOrdP hOrdS uPallasW mkProver rewinder) =ᵈ
+        (do
+          let x ← $ᵗ (Option (Fin pp0.shapePrimary.ipaKeySize) → VestaFp)
+          DiffieHellman.dlogExperiment uVestaW
+            (dlogAdversaryOfFixedUROMExperiment projNovaROAns
+              (fun basisS =>
+                let pp := publicParamsWithSampledBases pp0 (mkBasisP x) basisS
+                compressedSNARKROMGame pp (mkProver pp))
+              rewinder
+              (fun | .vestaDLR c => some c | _ => none))) := by
+      dsimp only [DiffieHellman.dlogExperiment, sampledBasisVestaDLogAdversary, mkBasisP]
+      simp only [bind_assoc]
+      exact OracleComp.EvalDistEq.bind_bind_swap ($ᵗ PallasFp) _ _
+    rw [hSwapR.prEvent_eq]
+    dsimp only [runPair]
+    simp only [prEvent_norm]
+    refine prEvent_bind_le_add_const_prop _ _ _ (1 / (Pasta.p : ℝ≥0∞)) fun x => ?_
+    have hFix := romExtraction_dlrHit_fixedU_le_dlogExperiment projNovaROAns
+      (fun basisS =>
+        let pp := publicParamsWithSampledBases pp0 (mkBasisP x) basisS
+        compressedSNARKROMGame pp (mkProver pp))
+      rewinder
+      (fun | .vestaDLR c => some c | _ => none)
+      uVestaW hUVNe
+    simp only [prEvent_norm, card_pallasFp] at hFix
+    refine le_trans (le_of_eq ?_) hFix
+    dsimp only [mkBasisS]
+    refine congrArg prEvent (bind_congr fun y => congrArg (fun f => f <$> _) (funext fun r => ?_))
+    rcases r with ⟨⟨_, _ | out⟩, _⟩ <;> simp
+    cases out <;> simp
+  exact (hSplit.trans (add_le_add hPallas hVesta)).trans_eq (by ring)
 
 /-! ### 4.3 Layer B — End-to-End Cycle-Boundary Hiding Simulator $\mathcal{S}_{\text{IVC}}(\text{pp}, N, z_0, z_N)$ (`D19` Layer B) -/
 
@@ -922,6 +1414,1031 @@ def simCompressedIVC {arity : Nat} {UserH : Type}
   simCompressedLayerA pp (extraSteps + 1) z0 hdr.zi
     hdr.rU1 hdr.rU2 hdr.l_u2 hdr.ri1 hdr.ri2 preCache
 
+private lemma encodePub_vec2_eq_array {F : Type} (a b : F) :
+    PubShape.encodePub (T := Vec 2) #v[a, b] = #[a, b] := by
+  have hfold : ∀ (l : List F) (acc : Array F),
+      l.foldl (fun a e => a.push e) acc = acc ++ l.toArray := fun l => by
+    induction l with | nil => intro acc; simp | cons x xs ih => intro acc; simp [ih]
+  change (#v[a, b] : Vector F 2).toArray.foldl (init := Array.emptyWithCapacity (2 * 1))
+      (fun acc elem => acc ++ #[elem]) = #[a, b]
+  simp only [Array.emptyWithCapacity_eq, Array.append_singleton]
+  rw [← Array.foldl_toList, hfold]
+  simp
+
+private lemma pallas_commitBlinded_hiding
+    {ck : BellaNova.Pallas.GeneratorParams} (hPed : Pallas.PedersenHomomorphic ck)
+    (hBlind : ck.h ≠ BellaNova.Pallas.Affine.inf)
+    (hCard : Nat.card Pallas.PallasCurve = Pasta.q)
+    (v : Array VestaFp) (hlen : v.size ≤ ck.gens.size) :
+    (BellaNova.Pallas.commitBlindedAffine ck v <$> ($ᵗ VestaFp)) =ᵈ
+      (BellaNova.Pallas.commitBlindedAffine ck #[] <$> ($ᵗ VestaFp)) := by
+  refine (pallas_pedersen_perfectlyHiding hPed hBlind hCard hlen v
+    (Array.replicate v.size 0) rfl (Array.size_replicate ..)).trans ?_
+  have hEq : BellaNova.Pallas.commitBlindedAffine ck (Array.replicate v.size 0) =
+      BellaNova.Pallas.commitBlindedAffine ck #[] := by
+    funext r
+    have h0 : (#[] : Array VestaFp).size + v.size ≤ ck.gens.size := by simpa using hlen
+    simpa using Pallas.commitBlindedAffine_append_replicate_zero hPed #[] v.size r h0
+  rw [hEq]
+
+private lemma vesta_commitBlinded_hiding
+    {ck : BellaNova.Vesta.GeneratorParams} (hPed : Vesta.PedersenHomomorphic ck)
+    (hBlind : ck.h ≠ BellaNova.Vesta.Affine.inf)
+    (hCard : Nat.card Vesta.VestaCurve = Pasta.p)
+    (v : Array PallasFp) (hlen : v.size ≤ ck.gens.size) :
+    (BellaNova.Vesta.commitBlindedAffine ck v <$> ($ᵗ PallasFp)) =ᵈ
+      (BellaNova.Vesta.commitBlindedAffine ck #[] <$> ($ᵗ PallasFp)) := by
+  refine (vesta_pedersen_perfectlyHiding hPed hBlind hCard hlen v
+    (Array.replicate v.size 0) rfl (Array.size_replicate ..)).trans ?_
+  have hEq : BellaNova.Vesta.commitBlindedAffine ck (Array.replicate v.size 0) =
+      BellaNova.Vesta.commitBlindedAffine ck #[] := by
+    funext r
+    have h0 : (#[] : Array PallasFp).size + v.size ≤ ck.gens.size := by simpa using hlen
+    simpa using Vesta.commitBlindedAffine_append_replicate_zero hPed #[] v.size r h0
+  rw [hEq]
+
+private lemma pallas_commitBlinded_bind_hiding {γ : Type}
+    {ck : BellaNova.Pallas.GeneratorParams} (hPed : Pallas.PedersenHomomorphic ck)
+    (hBlind : ck.h ≠ BellaNova.Pallas.Affine.inf)
+    (hCard : Nat.card Pallas.PallasCurve = Pasta.q)
+    (v : Array VestaFp) (hlen : v.size ≤ ck.gens.size)
+    (f : BellaNova.Pallas.Affine → ProbComp γ) :
+    (($ᵗ VestaFp) >>= fun r => f (BellaNova.Pallas.commitBlindedAffine ck v r)) =ᵈ
+      (($ᵗ VestaFp) >>= fun r => f (BellaNova.Pallas.commitBlindedAffine ck #[] r)) := by
+  have h := EvalDistEq.bind_left (pallas_commitBlinded_hiding hPed hBlind hCard v hlen) f
+  simpa [map_eq_bind_pure_comp, bind_assoc, pure_bind] using h
+
+private lemma vesta_commitBlinded_bind_hiding {γ : Type}
+    {ck : BellaNova.Vesta.GeneratorParams} (hPed : Vesta.PedersenHomomorphic ck)
+    (hBlind : ck.h ≠ BellaNova.Vesta.Affine.inf)
+    (hCard : Nat.card Vesta.VestaCurve = Pasta.p)
+    (v : Array PallasFp) (hlen : v.size ≤ ck.gens.size)
+    (f : BellaNova.Vesta.Affine → ProbComp γ) :
+    (($ᵗ PallasFp) >>= fun r => f (BellaNova.Vesta.commitBlindedAffine ck v r)) =ᵈ
+      (($ᵗ PallasFp) >>= fun r => f (BellaNova.Vesta.commitBlindedAffine ck #[] r)) := by
+  have h := EvalDistEq.bind_left (vesta_commitBlinded_hiding hPed hBlind hCard v hlen) f
+  simpa [map_eq_bind_pure_comp, bind_assoc, pure_bind] using h
+
+private def consBlinds {n : Nat} (b : BlindingSchedule)
+    (rest : Vector BlindingSchedule n) : Vector BlindingSchedule (n + 1) :=
+  ⟨#[b] ++ rest.toArray, by simp [Nat.add_comm]⟩
+
+private lemma consBlinds_getD_zero {n : Nat} (b : BlindingSchedule)
+    (rest : Vector BlindingSchedule n) :
+    (consBlinds b rest).toArray.getD 0 {} = b := by
+  simp [consBlinds, Array.getD]
+
+private lemma consBlinds_getD_succ {n : Nat} (b : BlindingSchedule)
+    (rest : Vector BlindingSchedule n) (j : Nat) :
+    (consBlinds b rest).toArray.getD (j + 1) {} = rest.toArray.getD j {} := by
+  simp [consBlinds, Array.getD]
+  split_ifs with h1 h2
+  · rfl
+  · omega
+  · omega
+  · rfl
+
+private lemma uniformVec_succ_evalDistEq (n : Nat) :
+    BlindingSchedule.uniformVec (n + 1) =ᵈ
+      (do
+        let b0 ← BlindingSchedule.uniform
+        let rest ← BlindingSchedule.uniformVec n
+        pure (consBlinds b0 rest)) := by
+  induction n with
+  | zero =>
+      simp [BlindingSchedule.uniformVec, consBlinds]
+  | succ m ih =>
+      have hPush : ∀ (b0 : BlindingSchedule) (pref : Vector BlindingSchedule m)
+          (blast : BlindingSchedule),
+          (consBlinds b0 pref).push blast = consBlinds b0 (pref.push blast) := by
+        intro b0 pref blast
+        ext i hi
+        simp [consBlinds]
+      refine (EvalDistEq.bind_left ih _).trans ?_
+      have hEq :
+          (do
+            let v ← (do
+              let b0 ← BlindingSchedule.uniform
+              let pref ← BlindingSchedule.uniformVec m
+              pure (consBlinds b0 pref))
+            let blast ← BlindingSchedule.uniform
+            pure (v.push blast)) =
+          (do
+            let b0 ← BlindingSchedule.uniform
+            let rest ← BlindingSchedule.uniformVec (m + 1)
+            pure (consBlinds b0 rest)) := by
+        simp only [BlindingSchedule.uniformVec, bind_assoc, pure_bind, hPush]
+      rw [hEq]
+
+private lemma uniform_ordered_evalDistEq :
+    BlindingSchedule.uniform =ᵈ
+      (do
+        let rNext1 ← $ᵗ VestaFp
+        let rNext2 ← $ᵗ PallasFp
+        let rT2 ← $ᵗ PallasFp
+        let rW1 ← $ᵗ VestaFp
+        let rT1 ← $ᵗ VestaFp
+        let rW2 ← $ᵗ PallasFp
+        pure { rW1, rT1, rW2, rT2, rNext1, rNext2 }) := by
+  unfold BlindingSchedule.uniform
+  have h1 : ∀ rW1 rT1 rW2,
+      (do let rT2 ← $ᵗ PallasFp; let rNext1 ← $ᵗ VestaFp; let rNext2 ← $ᵗ PallasFp
+          pure { rW1, rT1, rW2, rT2, rNext1, rNext2 : BlindingSchedule }) =ᵈ
+      (do let rNext1 ← $ᵗ VestaFp; let rNext2 ← $ᵗ PallasFp; let rT2 ← $ᵗ PallasFp
+          pure { rW1, rT1, rW2, rT2, rNext1, rNext2 : BlindingSchedule }) := by
+    intro rW1 rT1 rW2
+    refine (OracleComp.EvalDistEq.bind_bind_swap ($ᵗ PallasFp) ($ᵗ VestaFp) _).trans ?_
+    refine EvalDistEq.bind_right _ fun rNext1 => ?_
+    exact OracleComp.EvalDistEq.bind_bind_swap ($ᵗ PallasFp) ($ᵗ PallasFp) _
+  have h2 : ∀ rW1 rT1,
+      (do let rW2 ← $ᵗ PallasFp; let rT2 ← $ᵗ PallasFp; let rNext1 ← $ᵗ VestaFp
+          let rNext2 ← $ᵗ PallasFp; pure { rW1, rT1, rW2, rT2, rNext1, rNext2 : BlindingSchedule }) =ᵈ
+      (do let rNext1 ← $ᵗ VestaFp; let rNext2 ← $ᵗ PallasFp; let rT2 ← $ᵗ PallasFp
+          let rW2 ← $ᵗ PallasFp; pure { rW1, rT1, rW2, rT2, rNext1, rNext2 : BlindingSchedule }) := by
+    intro rW1 rT1
+    refine (EvalDistEq.bind_right _ fun rW2 => h1 rW1 rT1 rW2).trans ?_
+    refine (OracleComp.EvalDistEq.bind_bind_swap ($ᵗ PallasFp) ($ᵗ VestaFp) _).trans ?_
+    refine EvalDistEq.bind_right _ fun rNext1 => ?_
+    refine (OracleComp.EvalDistEq.bind_bind_swap ($ᵗ PallasFp) ($ᵗ PallasFp) _).trans ?_
+    refine EvalDistEq.bind_right _ fun rNext2 => ?_
+    exact OracleComp.EvalDistEq.bind_bind_swap ($ᵗ PallasFp) ($ᵗ PallasFp) _
+  have h3 : ∀ rW1,
+      (do let rT1 ← $ᵗ VestaFp; let rW2 ← $ᵗ PallasFp; let rT2 ← $ᵗ PallasFp
+          let rNext1 ← $ᵗ VestaFp; let rNext2 ← $ᵗ PallasFp
+          pure { rW1, rT1, rW2, rT2, rNext1, rNext2 : BlindingSchedule }) =ᵈ
+      (do let rNext1 ← $ᵗ VestaFp; let rNext2 ← $ᵗ PallasFp; let rT2 ← $ᵗ PallasFp
+          let rT1 ← $ᵗ VestaFp; let rW2 ← $ᵗ PallasFp
+          pure { rW1, rT1, rW2, rT2, rNext1, rNext2 : BlindingSchedule }) := by
+    intro rW1
+    refine (EvalDistEq.bind_right _ fun rT1 => h2 rW1 rT1).trans ?_
+    refine (OracleComp.EvalDistEq.bind_bind_swap ($ᵗ VestaFp) ($ᵗ VestaFp) _).trans ?_
+    refine EvalDistEq.bind_right _ fun rNext1 => ?_
+    refine (OracleComp.EvalDistEq.bind_bind_swap ($ᵗ VestaFp) ($ᵗ PallasFp) _).trans ?_
+    refine EvalDistEq.bind_right _ fun rNext2 => ?_
+    exact OracleComp.EvalDistEq.bind_bind_swap ($ᵗ VestaFp) ($ᵗ PallasFp) _
+  refine (EvalDistEq.bind_right _ fun rW1 => h3 rW1).trans ?_
+  refine (OracleComp.EvalDistEq.bind_bind_swap ($ᵗ VestaFp) ($ᵗ VestaFp) _).trans ?_
+  refine EvalDistEq.bind_right _ fun rNext1 => ?_
+  refine (OracleComp.EvalDistEq.bind_bind_swap ($ᵗ VestaFp) ($ᵗ PallasFp) _).trans ?_
+  refine EvalDistEq.bind_right _ fun rNext2 => ?_
+  exact OracleComp.EvalDistEq.bind_bind_swap ($ᵗ VestaFp) ($ᵗ PallasFp) _
+
+private lemma uniform4_hide_4 {α₁ α₂ α₃ α₄ β₁ β₂ β₃ β₄ γ : Type}
+    (d₁ : ProbComp α₁) (d₂ : ProbComp α₂) (d₃ : ProbComp α₃) (d₄ : ProbComp α₄)
+    (c₁ : α₁ → β₁) (c₂ : β₁ → α₂ → β₂) (c₃ : β₁ → β₂ → α₃ → β₃)
+    (c₄ : β₁ → β₂ → β₃ → α₄ → β₄)
+    (z₁ : α₁ → β₁) (z₂ : α₂ → β₂) (z₃ : α₃ → β₃) (z₄ : α₄ → β₄)
+    (G : β₁ → β₂ → β₃ → β₄ → ProbComp γ)
+    (h₁ : ∀ (f : β₁ → ProbComp γ), (d₁ >>= fun r => f (c₁ r)) =ᵈ (d₁ >>= fun r => f (z₁ r)))
+    (h₂ : ∀ x₁ (f : β₂ → ProbComp γ),
+      (d₂ >>= fun r => f (c₂ x₁ r)) =ᵈ (d₂ >>= fun r => f (z₂ r)))
+    (h₃ : ∀ x₁ x₂ (f : β₃ → ProbComp γ),
+      (d₃ >>= fun r => f (c₃ x₁ x₂ r)) =ᵈ (d₃ >>= fun r => f (z₃ r)))
+    (h₄ : ∀ x₁ x₂ x₃ (f : β₄ → ProbComp γ),
+      (d₄ >>= fun r => f (c₄ x₁ x₂ x₃ r)) =ᵈ (d₄ >>= fun r => f (z₄ r))) :
+    (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+        let x₁ := c₁ r₁; let x₂ := c₂ x₁ r₂; let x₃ := c₃ x₁ x₂ r₃
+        G x₁ x₂ x₃ (c₄ x₁ x₂ x₃ r₄)) =ᵈ
+    (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+        G (z₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄)) := by
+  have step4 :
+      (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+          let x₁ := c₁ r₁; let x₂ := c₂ x₁ r₂; let x₃ := c₃ x₁ x₂ r₃
+          G x₁ x₂ x₃ (c₄ x₁ x₂ x₃ r₄)) =ᵈ
+      (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+          let x₁ := c₁ r₁; let x₂ := c₂ x₁ r₂; let x₃ := c₃ x₁ x₂ r₃
+          G x₁ x₂ x₃ (z₄ r₄)) := by
+    refine EvalDistEq.bind_right _ fun r₁ => ?_
+    refine EvalDistEq.bind_right _ fun r₂ => ?_
+    refine EvalDistEq.bind_right _ fun r₃ => ?_
+    exact h₄ (c₁ r₁) (c₂ (c₁ r₁) r₂) (c₃ (c₁ r₁) (c₂ (c₁ r₁) r₂) r₃)
+      (fun x₄ => G (c₁ r₁) (c₂ (c₁ r₁) r₂) (c₃ (c₁ r₁) (c₂ (c₁ r₁) r₂) r₃) x₄)
+  have step3 :
+      (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+          let x₁ := c₁ r₁; let x₂ := c₂ x₁ r₂; let x₃ := c₃ x₁ x₂ r₃
+          G x₁ x₂ x₃ (z₄ r₄)) =ᵈ
+      (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+          let x₁ := c₁ r₁; let x₂ := c₂ x₁ r₂
+          G x₁ x₂ (z₃ r₃) (z₄ r₄)) := by
+    refine EvalDistEq.bind_right _ fun r₁ => ?_
+    refine EvalDistEq.bind_right _ fun r₂ => ?_
+    let x₁ := c₁ r₁; let x₂ := c₂ x₁ r₂
+    refine (OracleComp.EvalDistEq.bind_bind_swap d₃ d₄
+      (fun r₃ r₄ => G x₁ x₂ (c₃ x₁ x₂ r₃) (z₄ r₄))).trans ?_
+    refine EvalDistEq.trans ?_
+      (OracleComp.EvalDistEq.bind_bind_swap d₃ d₄
+        (fun r₃ r₄ => G x₁ x₂ (z₃ r₃) (z₄ r₄))).symm
+    refine EvalDistEq.bind_right _ fun r₄ => ?_
+    exact h₃ x₁ x₂ (fun x₃ => G x₁ x₂ x₃ (z₄ r₄))
+  have step2 :
+      (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+          let x₁ := c₁ r₁; let x₂ := c₂ x₁ r₂
+          G x₁ x₂ (z₃ r₃) (z₄ r₄)) =ᵈ
+      (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+          G (c₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄)) := by
+    refine EvalDistEq.bind_right _ fun r₁ => ?_
+    let x₁ := c₁ r₁
+    refine (OracleComp.EvalDistEq.bind_bind_swap d₂ d₃
+      (fun r₂ r₃ => do let r₄ ← d₄; G x₁ (c₂ x₁ r₂) (z₃ r₃) (z₄ r₄))).trans ?_
+    refine (EvalDistEq.bind_right _ fun r₃ =>
+      OracleComp.EvalDistEq.bind_bind_swap d₂ d₄
+        (fun r₂ r₄ => G x₁ (c₂ x₁ r₂) (z₃ r₃) (z₄ r₄))).trans ?_
+    refine EvalDistEq.trans ?_
+      (OracleComp.EvalDistEq.bind_bind_swap d₂ d₃
+        (fun r₂ r₃ => do let r₄ ← d₄; G x₁ (z₂ r₂) (z₃ r₃) (z₄ r₄))).symm
+    refine EvalDistEq.trans ?_
+      (EvalDistEq.bind_right _ fun r₃ =>
+        OracleComp.EvalDistEq.bind_bind_swap d₂ d₄
+          (fun r₂ r₄ => G x₁ (z₂ r₂) (z₃ r₃) (z₄ r₄))).symm
+    refine EvalDistEq.bind_right _ fun r₃ => ?_
+    refine EvalDistEq.bind_right _ fun r₄ => ?_
+    exact h₂ x₁ (fun x₂ => G x₁ x₂ (z₃ r₃) (z₄ r₄))
+  have step1 :
+      (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+          G (c₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄)) =ᵈ
+      (do let r₁ ← d₁; let r₂ ← d₂; let r₃ ← d₃; let r₄ ← d₄
+          G (z₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄)) := by
+    refine (OracleComp.EvalDistEq.bind_bind_swap d₁ d₂
+      (fun r₁ r₂ => do let r₃ ← d₃; let r₄ ← d₄; G (c₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄))).trans ?_
+    refine (EvalDistEq.bind_right _ fun r₂ =>
+      OracleComp.EvalDistEq.bind_bind_swap d₁ d₃
+        (fun r₁ r₃ => do let r₄ ← d₄; G (c₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄))).trans ?_
+    refine (EvalDistEq.bind_right _ fun r₂ => EvalDistEq.bind_right _ fun r₃ =>
+      OracleComp.EvalDistEq.bind_bind_swap d₁ d₄
+        (fun r₁ r₄ => G (c₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄))).trans ?_
+    refine EvalDistEq.trans ?_
+      (OracleComp.EvalDistEq.bind_bind_swap d₁ d₂
+        (fun r₁ r₂ => do let r₃ ← d₃; let r₄ ← d₄; G (z₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄))).symm
+    refine EvalDistEq.trans ?_
+      (EvalDistEq.bind_right _ fun r₂ =>
+        OracleComp.EvalDistEq.bind_bind_swap d₁ d₃
+          (fun r₁ r₃ => do let r₄ ← d₄; G (z₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄))).symm
+    refine EvalDistEq.trans ?_
+      (EvalDistEq.bind_right _ fun r₂ => EvalDistEq.bind_right _ fun r₃ =>
+        OracleComp.EvalDistEq.bind_bind_swap d₁ d₄
+          (fun r₁ r₄ => G (z₁ r₁) (z₂ r₂) (z₃ r₃) (z₄ r₄))).symm
+    refine EvalDistEq.bind_right _ fun r₂ => ?_
+    refine EvalDistEq.bind_right _ fun r₃ => ?_
+    refine EvalDistEq.bind_right _ fun r₄ => ?_
+    exact h₁ (fun x₁ => G x₁ (z₂ r₂) (z₃ r₃) (z₄ r₄))
+  exact step4.trans (step3.trans (step2.trans step1))
+
+private lemma peel_step_blinds {arity : Nat} {UserH γ : Type}
+    {pp : PublicParams arity UserH} (hGen : ValidNovaZKGenerators pp)
+    (hPed1 : Pallas.PedersenHomomorphic pp.ckPrimary)
+    (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary)
+    (T2 : Array PallasFp) (hT2 : T2.size ≤ pp.ckSecondary.gens.size)
+    (W1 : BellaNova.Vesta.Affine → VestaFp → Array VestaFp)
+    (hW1 : ∀ cT2 rN1, (W1 cT2 rN1).size ≤ pp.ckPrimary.gens.size)
+    (T1 : BellaNova.Vesta.Affine → VestaFp → BellaNova.Pallas.Affine → Array VestaFp)
+    (hT1 : ∀ cT2 rN1 cW1, (T1 cT2 rN1 cW1).size ≤ pp.ckPrimary.gens.size)
+    (W2 : BellaNova.Vesta.Affine → VestaFp → PallasFp → BellaNova.Pallas.Affine →
+      BellaNova.Pallas.Affine → Array PallasFp)
+    (hW2 : ∀ cT2 rN1 rN2 cW1 cT1, (W2 cT2 rN1 rN2 cW1 cT1).size ≤ pp.ckSecondary.gens.size)
+    (G : BellaNova.Vesta.Affine → BellaNova.Pallas.Affine → BellaNova.Pallas.Affine →
+      BellaNova.Vesta.Affine → VestaFp → PallasFp → ProbComp γ) :
+    (do
+      let b ← BlindingSchedule.uniform
+      let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary T2 b.rT2
+      let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (W1 cT2 b.rNext1) b.rW1
+      let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (T1 cT2 b.rNext1 cW1) b.rT1
+      let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary
+        (W2 cT2 b.rNext1 b.rNext2 cW1 cT1) b.rW2
+      G cT2 cW1 cT1 cW2 b.rNext1 b.rNext2) =ᵈ
+    (do
+      let b ← BlindingSchedule.uniform
+      let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] b.rT2
+      let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[] b.rW1
+      let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[] b.rT1
+      let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] b.rW2
+      G cT2 cW1 cT1 cW2 b.rNext1 b.rNext2) := by
+  refine (EvalDistEq.bind_left uniform_ordered_evalDistEq _).trans ?_
+  refine EvalDistEq.trans ?_ (EvalDistEq.bind_left uniform_ordered_evalDistEq _).symm
+  simp only [bind_assoc, pure_bind]
+  refine EvalDistEq.bind_right _ fun rNext1 => ?_
+  refine EvalDistEq.bind_right _ fun rNext2 => ?_
+  exact uniform4_hide_4 ($ᵗ PallasFp) ($ᵗ VestaFp) ($ᵗ VestaFp) ($ᵗ PallasFp)
+    (fun rT2 => BellaNova.Vesta.commitBlindedAffine pp.ckSecondary T2 rT2)
+    (fun cT2 rW1 => BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (W1 cT2 rNext1) rW1)
+    (fun cT2 cW1 rT1 => BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (T1 cT2 rNext1 cW1) rT1)
+    (fun cT2 cW1 cT1 rW2 =>
+      BellaNova.Vesta.commitBlindedAffine pp.ckSecondary (W2 cT2 rNext1 rNext2 cW1 cT1) rW2)
+    (BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[])
+    (BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[])
+    (BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[])
+    (BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[])
+    (fun cT2 cW1 cT1 cW2 => G cT2 cW1 cT1 cW2 rNext1 rNext2)
+    (fun f => vesta_commitBlinded_bind_hiding hPed2 hGen.blindSecondary hGen.cardSecondary T2 hT2 f)
+    (fun cT2 f => pallas_commitBlinded_bind_hiding hPed1 hGen.blindPrimary hGen.cardPrimary
+      (W1 cT2 rNext1) (hW1 cT2 rNext1) f)
+    (fun cT2 cW1 f => pallas_commitBlinded_bind_hiding hPed1 hGen.blindPrimary hGen.cardPrimary
+      (T1 cT2 rNext1 cW1) (hT1 cT2 rNext1 cW1) f)
+    (fun cT2 cW1 cT1 f => vesta_commitBlinded_bind_hiding hPed2 hGen.blindSecondary
+      hGen.cardSecondary (W2 cT2 rNext1 rNext2 cW1 cT1) (hW2 cT2 rNext1 rNext2 cW1 cT1) f)
+
+private abbrev IVCHeaderAcc (arity : Nat) : Type :=
+  Pallas.RelaxedR1CSInstance × Vesta.RelaxedR1CSInstance × Vesta.R1CSInstance ×
+    Vector VestaFp arity × VestaFp × PallasFp
+
+private def snarkHdrAcc {arity : Nat} (s : RecursiveSNARK arity) : IVCHeaderAcc arity :=
+  (s.rU1, s.rU2, s.l_u2, s.zi, s.ri1, s.ri2)
+
+private def simStepAcc {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (z0 : Vector VestaFp arity)
+    (stateAt : Nat → Vector VestaFp arity) (idx : Nat) (b : BlindingSchedule)
+    (acc : IVCHeaderAcc arity) : IVCHeaderAcc arity :=
+  let (rU1, rU2, l_u2, _, _, _) := acc
+  let (rU1_in, rU2_cur, secFwd) := prepareSimIVCStep pp rU1 rU2 l_u2 idx b
+  let zNext := stateAt (idx + 1)
+  let h1Out := ivcHashPrimary pp.digest.primary (idx + 1) z0 zNext rU2_cur.toCycleInstance b.rNext1
+  finishSimIVCStep pp rU1_in rU2_cur secFwd idx b zNext h1Out
+
+private def simSuffixAcc {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (z0 : Vector VestaFp arity)
+    (stateAt : Nat → Vector VestaFp arity) :
+    Nat → Nat → IVCHeaderAcc arity → ProbComp (PublicIVCHeader arity)
+  | _, 0, (rU1F, rU2F, lu2F, zF, ri1F, ri2F) => do
+      let rTnifsU2 ← $ᵗ PallasFp
+      let commTnifsU2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] rTnifsU2
+      pure ⟨rU1F, rU2F, lu2F, ⟨commTnifsU2⟩, zF, ri1F, ri2F⟩
+  | k, m + 1, acc => do
+      let b ← BlindingSchedule.uniform
+      simSuffixAcc pp z0 stateAt (k + 1) m (simStepAcc pp z0 stateAt k b acc)
+
+private noncomputable def proveStepsFrom {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (advs : Nat → UserH)
+    (blinds : Nat → BlindingSchedule) (k : Nat) (rem : Nat)
+    (prev : RecursiveSNARK arity) : Except String (RecursiveSNARK arity) :=
+  match rem with
+  | 0 => pure prev
+  | m + 1 => do
+      let next ← RecursiveSNARK.step pp prev (advs k) (blinds 0)
+      proveStepsFrom pp advs (fun j => blinds (j + 1)) (k + 1) m next
+
+private lemma proveStepsFrom_step_append {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (advs : Nat → UserH)
+    (blinds : Nat → BlindingSchedule) (k m : Nat) (s : RecursiveSNARK arity) :
+    (proveStepsFrom pp advs blinds k m s >>= fun prev =>
+      RecursiveSNARK.step pp prev (advs (k + m)) (blinds m)) =
+      proveStepsFrom pp advs blinds k (m + 1) s := by
+  induction m generalizing k blinds s with
+  | zero =>
+      conv_lhs => rw [proveStepsFrom, pure_bind, Nat.add_zero]
+      conv_rhs => rw [proveStepsFrom]
+      simp only [proveStepsFrom, bind_pure]
+  | succ m ih =>
+      conv_lhs => rw [proveStepsFrom, bind_assoc]
+      conv_rhs => rw [proveStepsFrom]
+      refine bind_congr fun next => ?_
+      simpa [Nat.add_assoc, Nat.add_comm 1 m] using ih (fun j => blinds (j + 1)) (k + 1) next
+
+private lemma proveSteps_eq_init_bind_from {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (z0 : Vector VestaFp arity)
+    (advs : Nat → UserH) (blinds : Nat → BlindingSchedule) (m : Nat) :
+    RecursiveSNARK.proveSteps pp z0 advs blinds m =
+      (RecursiveSNARK.init pp z0 (advs 0) (blinds 0) >>= fun s0 =>
+        proveStepsFrom pp advs (fun j => blinds (j + 1)) 1 m s0) := by
+  induction m with
+  | zero =>
+      rw [RecursiveSNARK.proveSteps]
+      simp only [proveStepsFrom, bind_pure]
+  | succ m ih =>
+      rw [RecursiveSNARK.proveSteps, ih, bind_assoc]
+      refine bind_congr fun s0 => ?_
+      simpa [Nat.add_comm 1 m] using proveStepsFrom_step_append pp advs (fun j => blinds (j + 1)) 1 m s0
+
+private lemma except_ok_bind {ε α β : Type} (a : α) (f : α → Except ε β) :
+    (Except.ok a >>= f) = f a := rfl
+
+private lemma task_spawn_get {α : Type} (f : Unit → α) : (Task.spawn f).get = f () := rfl
+
+private lemma except_ite_prop_throw_eq_ok {α : Type} {P : Prop} [Decidable P] (msg : String)
+    (f : Unit → Except String α) (res : α) :
+    (if P then (do let r ← throw msg; f r) else f ()) = Except.ok res →
+    f () = Except.ok res := by
+  split_ifs
+  · intro h; simp [throw, throwThe, MonadExceptOf.throw] at h
+  · exact id
+
+private lemma except_ite_bool_throw_eq_ok {α : Type} (c : Bool) (msg : String)
+    (f : Unit → Except String α) (res : α) :
+    (if c = true then (do let r ← throw msg; f r) else f ()) = Except.ok res →
+    f () = Except.ok res := by
+  cases c <;> simp [throw, throwThe, MonadExceptOf.throw]
+
+private lemma validZK_pedersen {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hGen : ValidNovaZKGenerators pp) :
+    Pallas.PedersenHomomorphic pp.ckPrimary ∧
+      Vesta.PedersenHomomorphic pp.ckSecondary ∧
+      pp.shapePrimary.minGenerators ≤ pp.ckPrimary.gens.size ∧
+      pp.shapeSecondary.minGenerators ≤ pp.ckSecondary.gens.size := by
+  have hVal := (PublicParams.isValid_eq_true_iff pp).mp hComp.valid
+  refine ⟨?_, ?_, hVal.2.2.2.1, hVal.2.2.2.2.2.1⟩
+  · exact Pallas.mkPedersenHomomorphic pp.ckPrimary hVal.2.2.2.2.2.2.2.1
+      hGen.gensPrimary hGen.hPrimary hGen.usizePrimary hGen.orderPrimary
+  · exact Vesta.mkPedersenHomomorphic pp.ckSecondary hVal.2.2.2.2.2.2.2.2.1
+      hGen.gensSecondary hGen.hSecondary hGen.usizeSecondary hGen.orderSecondary
+
+private lemma init_hdrAcc_eq {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (_hComp : CompiledPublicParams step pp) (_hStep : LawfulStepCircuit step stepSpec)
+    (hPed1 : Pallas.PedersenHomomorphic pp.ckPrimary)
+    (z0 z1 : Vector VestaFp arity) (userAdvice : UserH) (b : BlindingSchedule)
+    {s0 : RecursiveSNARK arity}
+    (hs0 : RecursiveSNARK.init pp z0 userAdvice b = .ok s0)
+    (heval : pp.evalStep userAdvice z0 = z1) :
+    let rU1_0 := Pallas.RelaxedR1CSInstance.default 2
+    let rW1_0 := RelaxedR1CSWitness.default pp.shapePrimary
+    let rU2_0 := Vesta.RelaxedR1CSInstance.default 2
+    let h1Out (rNext1 : VestaFp) :=
+      ivcHashPrimary pp.digest.primary 1 z0 z1 rU2_0.toCycleInstance rNext1
+    let pub1 (rNext1 : VestaFp) : Array VestaFp := #[h1Out rNext1, VestaFp.zero]
+    let adv1 (rNext1 : VestaFp) : PrimaryAdvice arity UserH :=
+      PrimaryAdvice.mkBase userAdvice pp.digest.primary z0 rNext1
+    let W1 (rNext1 : VestaFp) : Array VestaFp := pp.compiledPrimary.witgen (adv1 rNext1) (pub1 rNext1)
+    let T1 (_ : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (_ : BellaNova.Pallas.Affine) :
+        Array VestaFp :=
+      computeCrossTerm pp.shapePrimary rU1_0.u
+        (R1CSShape.assembleRelaxed rW1_0.W rU1_0.u rU1_0.x)
+        (R1CSShape.assemble (W1 rNext1) (pub1 rNext1))
+    let u1_of (cW1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) : Pallas.R1CSInstance :=
+      ⟨cW1, pub1 rNext1⟩
+    let rU1_of (cW1 cT1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) :
+        Pallas.RelaxedR1CSInstance :=
+      rU1_0.fold (u1_of cW1 rNext1) cT1
+        (Pallas.NIFS.challenge pp.digest.secondary rU1_0 (u1_of cW1 rNext1) cT1)
+    let h2Out_of (cW1 cT1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp) :=
+      ivcHashSecondary pp.digest.secondary 1 (rU1_of cW1 cT1 rNext1).toCycleInstance rNext2
+    let pub2_of (cW1 cT1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp) :
+        Array PallasFp :=
+      #[PallasFp.ofNat (h1Out rNext1).toNat, h2Out_of cW1 cT1 rNext1 rNext2]
+    let adv2_of (cW1 cT1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp) :
+        SecondaryAdvice :=
+      SecondaryAdvice.mkBase pp.digest.secondary
+        (u1_of cW1 rNext1).toCycleInstance cT1.toCurvePoint rNext2
+    let W2_of (_ : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+        (cW1 cT1 : BellaNova.Pallas.Affine) : Array PallasFp :=
+      pp.compiledSecondary.witgen (adv2_of cW1 cT1 rNext1 rNext2)
+        (pub2_of cW1 cT1 rNext1 rNext2)
+    let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (W1 b.rNext1) b.rW1
+    let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary
+      (T1 BellaNova.Vesta.Affine.inf b.rNext1 cW1) b.rT1
+    let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary
+      (W2_of BellaNova.Vesta.Affine.inf b.rNext1 b.rNext2 cW1 cT1) b.rW2
+    snarkHdrAcc s0 = (rU1_of cW1 cT1 b.rNext1, rU2_0,
+      ⟨cW2, pub2_of cW1 cT1 b.rNext1 b.rNext2⟩, z1, b.rNext1, b.rNext2) ∧
+    (∀ adv p, (pp.compiledPrimary.witgen adv p).size ≤ pp.ckPrimary.gens.size) ∧
+    (∀ adv p, (pp.compiledSecondary.witgen adv p).size ≤ pp.ckSecondary.gens.size) := by
+  dsimp only [RecursiveSNARK.init, RecursiveSNARK.proveStep] at hs0
+  replace hs0 := except_ite_prop_throw_eq_ok _ _ _ hs0
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs0 with ⟨u1, hu1, hs0⟩
+  rcases (Pallas.commitWitnessChecked_eq_ok_iff _ _ _ _).mp hu1 with ⟨hW1Sz, hu1Eq⟩
+  replace hs0 := except_ite_bool_throw_eq_ok _ _ _ _ hs0
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs0 with ⟨⟨T1', commT1'⟩, hT1, hs0⟩
+  rcases (Pallas.commitTChecked_eq_ok_iff _ _ _ _ _ _ _ _).mp hT1 with
+    ⟨_, hCons1, _, _, _, _, hT1Eq⟩
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs0 with ⟨rU1', hrU1', hs0⟩
+  rcases (Pallas.RelaxedR1CSInstance.foldChecked_eq_ok_iff _ _ _ _ _).mp hrU1' with ⟨_, hrU1Eq⟩
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs0 with ⟨l_u2, hl_u2, hs0⟩
+  rcases (Vesta.commitWitnessChecked_eq_ok_iff _ _ _ _).mp hl_u2 with ⟨hW2Sz, hl_u2Eq⟩
+  replace hs0 := except_ite_bool_throw_eq_ok _ _ _ _ hs0
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs0 with ⟨rW1', _, hs0⟩
+  cases hs0
+  have heval' : pp.evalStep userAdvice z0 = z1 := heval
+  let rU1_0 := Pallas.RelaxedR1CSInstance.default 2
+  let rW1_0 := RelaxedR1CSWitness.default pp.shapePrimary
+  let rU2_0 := Vesta.RelaxedR1CSInstance.default 2
+  let h1Out := ivcHashPrimary pp.digest.primary 1 z0 z1 rU2_0.toCycleInstance b.rNext1
+  let pub1 : Array VestaFp := #[h1Out, VestaFp.zero]
+  let adv1 : PrimaryAdvice arity UserH := PrimaryAdvice.mkBase userAdvice pp.digest.primary z0 b.rNext1
+  let W1 : Array VestaFp := pp.compiledPrimary.witgen adv1 pub1
+  let T1 := computeCrossTerm pp.shapePrimary rU1_0.u
+    (R1CSShape.assembleRelaxed rW1_0.W rU1_0.u rU1_0.x) (R1CSShape.assemble W1 pub1)
+  let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary W1 b.rW1
+  let u1_exp : Pallas.R1CSInstance := ⟨cW1, pub1⟩
+  let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary T1 b.rT1
+  let rU1_exp := rU1_0.fold u1_exp cT1 (Pallas.NIFS.challenge pp.digest.secondary rU1_0 u1_exp cT1)
+  let h2Out := ivcHashSecondary pp.digest.secondary 1 rU1_exp.toCycleInstance b.rNext2
+  let pub2 : Array PallasFp := #[PallasFp.ofNat h1Out.toNat, h2Out]
+  let adv2 : SecondaryAdvice :=
+    SecondaryAdvice.mkBase pp.digest.secondary u1_exp.toCycleInstance cT1.toCurvePoint b.rNext2
+  let W2 : Array PallasFp := pp.compiledSecondary.witgen adv2 pub2
+  let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary W2 b.rW2
+  have hu1Eq' : u1 = u1_exp := by
+    rw [hu1Eq]; dsimp only [Pallas.commitWitness, u1_exp, cW1, W1, adv1, pub1, h1Out, rU2_0]
+    rw [encodePub_vec2_eq_array, heval']
+  let w1_0 : R1CSWitness VestaFp :=
+    { W := pp.compiledPrimary.witgen (PrimaryAdvice.mkBase userAdvice pp.digest.primary z0 b.rNext1)
+        (PubShape.encodePub (T := Vec 2) #v[ivcHashPrimary pp.digest.primary 1 z0
+          (pp.evalStep userAdvice z0) (Vesta.RelaxedR1CSInstance.default 2).toCycleInstance
+          b.rNext1, VestaFp.zero]),
+      rW := b.rW1 }
+  have hT1Spec := Pallas.commitT_eq_spec hPed1 pp.shapePrimary rU1_0 rW1_0 u1 w1_0 b.rT1 hCons1
+  have hw1_0_W : w1_0.W = W1 := by
+    dsimp only [w1_0, W1, adv1, pub1, h1Out, rU2_0]
+    rw [encodePub_vec2_eq_array, heval']
+  have hcommT1Eq' : commT1' = cT1 := by
+    have hSnd := congrArg Prod.snd hT1Eq
+    dsimp only at hSnd
+    rw [hSnd, hT1Spec.2, hT1Spec.1, hu1Eq', hw1_0_W]
+  have hrU1Eq' : rU1' = rU1_exp := by
+    rw [hrU1Eq, hu1Eq', hcommT1Eq']
+  have hl_u2Eq' : l_u2 = ⟨cW2, pub2⟩ := by
+    rw [hl_u2Eq]; dsimp only [Vesta.commitWitness, cW2, W2, adv2, pub2, h2Out]
+    rw [encodePub_vec2_eq_array (F := PallasFp), hu1Eq', hcommT1Eq', hrU1Eq', heval']
+  refine ⟨?_, ?_, ?_⟩
+  · dsimp only [snarkHdrAcc]
+    rw [hrU1Eq', hl_u2Eq', heval']
+  · intro adv p
+    simpa only [Compiled.witgen_size] using hW1Sz
+  · intro adv p
+    simpa only [Compiled.witgen_size] using hW2Sz
+
+private lemma step_hdrAcc_eq {arity : Nat} {UserH : Type}
+    {pp : PublicParams arity UserH}
+    (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary)
+    (hVal : pp.shapePrimary.minGenerators ≤ pp.ckPrimary.gens.size ∧
+      pp.shapeSecondary.minGenerators ≤ pp.ckSecondary.gens.size)
+    (hPrimLe : ∀ adv p, (pp.compiledPrimary.witgen adv p).size ≤ pp.ckPrimary.gens.size)
+    (hSecLe : ∀ adv p, (pp.compiledSecondary.witgen adv p).size ≤ pp.ckSecondary.gens.size)
+    {z0 zNext : Vector VestaFp arity} {k : Nat} (_hk : 0 < k)
+    {s s' : RecursiveSNARK arity}
+    (hz0 : s.z0 = z0) (hi : s.i = k) (_hrU1x : s.rU1.x.size = 2)
+    (_hrU2x : s.rU2.x.size = 2) (_hlu2x : s.l_u2.x.size = 2)
+    (userAdvice : UserH) (b : BlindingSchedule)
+    (hs' : RecursiveSNARK.step pp s userAdvice b = .ok s')
+    (heval : pp.evalStep userAdvice s.zi = zNext) :
+    let T2 : Array PallasFp :=
+      computeCrossTerm pp.shapeSecondary s.rU2.u
+        (R1CSShape.assembleRelaxed s.rW2.W s.rU2.u s.rU2.x)
+        (R1CSShape.assemble s.l_w2.W s.l_u2.x)
+    let rU2_of (cT2 : BellaNova.Vesta.Affine) : Vesta.RelaxedR1CSInstance :=
+      s.rU2.fold s.l_u2 cT2 (Vesta.NIFS.challenge pp.digest.primary s.rU2 s.l_u2 cT2)
+    let secFwd : VestaFp := VestaFp.ofNat (s.l_u2.x.getD 1 PallasFp.zero).toNat
+    let h1Out_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) :=
+      ivcHashPrimary pp.digest.primary (k + 1) z0 zNext (rU2_of cT2).toCycleInstance rNext1
+    let pub1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) : Array VestaFp :=
+      #[h1Out_of cT2 rNext1, secFwd]
+    let adv1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) : PrimaryAdvice arity UserH :=
+      { userAdvice := userAdvice, ppDigest := pp.digest.primary, i := VestaFp.ofNat k,
+        z0 := z0, zi := s.zi, U2 := s.rU2.toCycleInstance, u2 := s.l_u2.toCycleInstance,
+        commT2 := cT2.toCurvePoint, ri := s.ri1, rNext := rNext1 }
+    let W1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) : Array VestaFp :=
+      pp.compiledPrimary.witgen (adv1_of cT2 rNext1) (pub1_of cT2 rNext1)
+    let T1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (_ : BellaNova.Pallas.Affine) :
+        Array VestaFp :=
+      computeCrossTerm pp.shapePrimary s.rU1.u
+        (R1CSShape.assembleRelaxed s.rW1.W s.rU1.u s.rU1.x)
+        (R1CSShape.assemble (W1_of cT2 rNext1) (pub1_of cT2 rNext1))
+    let u1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (cW1 : BellaNova.Pallas.Affine) :
+        Pallas.R1CSInstance :=
+      ⟨cW1, pub1_of cT2 rNext1⟩
+    let rU1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp)
+        (cW1 cT1 : BellaNova.Pallas.Affine) : Pallas.RelaxedR1CSInstance :=
+      s.rU1.fold (u1_of cT2 rNext1 cW1) cT1
+        (Pallas.NIFS.challenge pp.digest.secondary s.rU1 (u1_of cT2 rNext1 cW1) cT1)
+    let h2Out_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+        (cW1 cT1 : BellaNova.Pallas.Affine) : PallasFp :=
+      ivcHashSecondary pp.digest.secondary (k + 1) (rU1_of cT2 rNext1 cW1 cT1).toCycleInstance rNext2
+    let pub2_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+        (cW1 cT1 : BellaNova.Pallas.Affine) : Array PallasFp :=
+      #[PallasFp.ofNat (h1Out_of cT2 rNext1).toNat, h2Out_of cT2 rNext1 rNext2 cW1 cT1]
+    let adv2_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+        (cW1 cT1 : BellaNova.Pallas.Affine) : SecondaryAdvice :=
+      { ppDigest := pp.digest.secondary, i := PallasFp.ofNat k, U1 := s.rU1.toCycleInstance,
+        u1 := (u1_of cT2 rNext1 cW1).toCycleInstance, commT1 := cT1.toCurvePoint,
+        ri := s.ri2, rNext := rNext2 }
+    let W2_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+        (cW1 cT1 : BellaNova.Pallas.Affine) : Array PallasFp :=
+      pp.compiledSecondary.witgen (adv2_of cT2 rNext1 rNext2 cW1 cT1)
+        (pub2_of cT2 rNext1 rNext2 cW1 cT1)
+    let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary T2 b.rT2
+    let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (W1_of cT2 b.rNext1) b.rW1
+    let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (T1_of cT2 b.rNext1 cW1) b.rT1
+    let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary
+      (W2_of cT2 b.rNext1 b.rNext2 cW1 cT1) b.rW2
+    snarkHdrAcc s' = (rU1_of cT2 b.rNext1 cW1 cT1, rU2_of cT2,
+      ⟨cW2, pub2_of cT2 b.rNext1 b.rNext2 cW1 cT1⟩, zNext, b.rNext1, b.rNext2) ∧
+    T2.size ≤ pp.ckSecondary.gens.size ∧
+    (∀ cT2' rN1, (W1_of cT2' rN1).size ≤ pp.ckPrimary.gens.size) ∧
+    (∀ cT2' rN1 cW1', (T1_of cT2' rN1 cW1').size ≤ pp.ckPrimary.gens.size) ∧
+    (∀ cT2' rN1 rN2 cW1' cT1', (W2_of cT2' rN1 rN2 cW1' cT1').size ≤ pp.ckSecondary.gens.size) := by
+  dsimp only [RecursiveSNARK.step, RecursiveSNARK.proveStep] at hs'
+  replace hs' := except_ite_bool_throw_eq_ok _ _ _ _ hs'
+  replace hs' := except_ite_prop_throw_eq_ok _ _ _ hs'
+  replace hs' := except_ite_bool_throw_eq_ok _ _ _ _ hs'
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs' with ⟨⟨T2', commT2'⟩, hT2, hs'⟩
+  rcases (Vesta.commitTChecked_eq_ok_iff _ _ _ _ _ _ _ _).mp hT2 with
+    ⟨_, hCons2, _, _, _, _, hT2Eq⟩
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs' with ⟨rU2', hrU2', hs'⟩
+  rcases (Vesta.RelaxedR1CSInstance.foldChecked_eq_ok_iff _ _ _ _ _).mp hrU2' with ⟨_, hrU2Eq⟩
+  replace hs' := except_ite_bool_throw_eq_ok _ _ _ _ hs'
+  replace hs' := except_ite_bool_throw_eq_ok _ _ _ _ hs'
+  replace hs' := except_ite_bool_throw_eq_ok _ _ _ _ hs'
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs' with ⟨commT1', hcommT1', hs'⟩
+  rcases (Pallas.commitBlindedAffineChecked_eq_ok_iff _ _ _ _).mp hcommT1' with ⟨_, hcommT1Eq⟩
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs' with ⟨u1, hu1, hs'⟩
+  rcases (Pallas.commitWitnessChecked_eq_ok_iff _ _ _ _).mp hu1 with ⟨_, hu1Eq⟩
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs' with ⟨rU1', hrU1', hs'⟩
+  rcases (Pallas.RelaxedR1CSInstance.foldChecked_eq_ok_iff _ _ _ _ _).mp hrU1' with ⟨_, hrU1Eq⟩
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs' with ⟨l_u2, hl_u2, hs'⟩
+  rcases (Vesta.commitWitnessChecked_eq_ok_iff _ _ _ _).mp hl_u2 with ⟨_, hl_u2Eq⟩
+  replace hs' := except_ite_bool_throw_eq_ok _ _ _ _ hs'
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs' with ⟨rW1', _, hs'⟩
+  rcases (except_bind_eq_ok_iff _ _ _).mp hs' with ⟨rW2', _, hs'⟩
+  cases hs'
+  have hT2Spec := Vesta.commitT_eq_spec hPed2 pp.shapeSecondary s.rU2 s.rW2 s.l_u2 s.l_w2 b.rT2 hCons2
+  have hT2Snd : commT2' = (Vesta.commitT pp.shapeSecondary pp.ckSecondary s.rU2 s.rW2
+      s.l_u2 s.l_w2 b.rT2).2 := congrArg Prod.snd hT2Eq
+  let T2 := computeCrossTerm pp.shapeSecondary s.rU2.u
+    (R1CSShape.assembleRelaxed s.rW2.W s.rU2.u s.rU2.x) (R1CSShape.assemble s.l_w2.W s.l_u2.x)
+  let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary T2 b.rT2
+  let rU2_exp := s.rU2.fold s.l_u2 cT2 (Vesta.NIFS.challenge pp.digest.primary s.rU2 s.l_u2 cT2)
+  let secFwd := VestaFp.ofNat (s.l_u2.x.getD 1 PallasFp.zero).toNat
+  let h1Out := ivcHashPrimary pp.digest.primary (k + 1) z0 zNext rU2_exp.toCycleInstance b.rNext1
+  let pub1 : Array VestaFp := #[h1Out, secFwd]
+  let adv1 : PrimaryAdvice arity UserH :=
+    { userAdvice := userAdvice, ppDigest := pp.digest.primary, i := VestaFp.ofNat k,
+      z0 := z0, zi := s.zi, U2 := s.rU2.toCycleInstance, u2 := s.l_u2.toCycleInstance,
+      commT2 := cT2.toCurvePoint, ri := s.ri1, rNext := b.rNext1 }
+  let W1 : Array VestaFp := pp.compiledPrimary.witgen adv1 pub1
+  let T1 := computeCrossTerm pp.shapePrimary s.rU1.u
+    (R1CSShape.assembleRelaxed s.rW1.W s.rU1.u s.rU1.x) (R1CSShape.assemble W1 pub1)
+  let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary W1 b.rW1
+  let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary T1 b.rT1
+  let u1_exp : Pallas.R1CSInstance := ⟨cW1, pub1⟩
+  let rU1_exp := s.rU1.fold u1_exp cT1 (Pallas.NIFS.challenge pp.digest.secondary s.rU1 u1_exp cT1)
+  let h2Out := ivcHashSecondary pp.digest.secondary (k + 1) rU1_exp.toCycleInstance b.rNext2
+  let pub2 : Array PallasFp := #[PallasFp.ofNat h1Out.toNat, h2Out]
+  let adv2 : SecondaryAdvice :=
+    { ppDigest := pp.digest.secondary, i := PallasFp.ofNat k, U1 := s.rU1.toCycleInstance,
+      u1 := u1_exp.toCycleInstance, commT1 := cT1.toCurvePoint, ri := s.ri2, rNext := b.rNext2 }
+  let W2 : Array PallasFp := pp.compiledSecondary.witgen adv2 pub2
+  let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary W2 b.rW2
+  have hTaskEval : (Task.spawn fun _ : Unit => pp.evalStep userAdvice s.zi).get = zNext := heval
+  have hcommT2Eq' : commT2' = cT2 := by
+    rw [hT2Snd, hT2Spec.2, hT2Spec.1]
+  have hrU2Eq' : rU2' = rU2_exp := by
+    dsimp only at hrU2Eq
+    rw [hrU2Eq, hcommT2Eq']
+  have hPub1Step : PubShape.encodePub (T := Vec 2)
+      #v[ivcHashPrimary pp.digest.primary (s.i + 1) s.z0
+        (Task.spawn fun _ => pp.evalStep userAdvice s.zi).get rU2'.toCycleInstance b.rNext1,
+        VestaFp.ofNat (s.l_u2.x.getD 1 PallasFp.zero).toNat] = pub1 := by
+    rw [encodePub_vec2_eq_array (F := VestaFp), hTaskEval, hz0, hi, hrU2Eq']
+  have hCTfst : ∀ shape u1 z1 z2,
+      (Pallas.computeCrossTermAndSatFast shape u1 z1 z2).1 =
+      computeCrossTerm shape u1 z1 z2 := fun shape u1 z1 z2 =>
+    (Pallas.computeCrossTermAndSatFast_spec shape u1 z1 z2).1
+  have hcommT1Eq' : commT1' = cT1 := by
+    dsimp only at hcommT1Eq
+    rw [hcommT1Eq, hCTfst, hcommT2Eq', hPub1Step, hz0, hi]
+  have hu1Eq' : u1 = u1_exp := by
+    dsimp only at hu1Eq
+    rw [hu1Eq]; dsimp only [Pallas.commitWitness]
+    rw [hcommT2Eq', hPub1Step, hz0, hi]
+  have hrU1Eq' : rU1' = rU1_exp := by
+    rw [hrU1Eq, hu1Eq', hcommT1Eq']
+  have hPub2Step : PubShape.encodePub (T := Vec 2)
+      #v[PallasFp.ofNat (ivcHashPrimary pp.digest.primary (s.i + 1) s.z0
+        (Task.spawn fun _ => pp.evalStep userAdvice s.zi).get rU2'.toCycleInstance b.rNext1).toNat,
+        ivcHashSecondary pp.digest.secondary (s.i + 1) rU1'.toCycleInstance b.rNext2] = pub2 := by
+    rw [encodePub_vec2_eq_array (F := PallasFp), hTaskEval, hz0, hi, hrU2Eq', hrU1Eq']
+  have hl_u2Eq' : l_u2 = ⟨cW2, pub2⟩ := by
+    rw [hl_u2Eq]; dsimp only [Vesta.commitWitness]
+    rw [hPub2Step, hu1Eq', hcommT1Eq', hi]
+  refine ⟨?_, ?_, fun _ _ => hPrimLe _ _, fun cT2' rN1 _ => ?_, fun _ _ _ _ _ => hSecLe _ _⟩
+  · dsimp only [snarkHdrAcc]
+    rw [hrU1Eq', hrU2Eq', hl_u2Eq', hTaskEval]
+  · rw [computeCrossTerm_size]
+    exact le_trans (Nat.le_max_right _ _) hVal.2
+  · rw [computeCrossTerm_size]
+    exact le_trans (Nat.le_max_right _ _) hVal.1
+
+private lemma ivcInvariant_nifsU2_proveChecked_ok {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary)
+    {z0 : Vector VestaFp arity} {k : Nat} {last : RecursiveSNARK arity}
+    (hInv : IVCInvariant stepSpec pp z0 k last) (rT : PallasFp) :
+    Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary pp.ckSecondary
+      last.rU2 last.rW2 last.l_u2 last.l_w2 rT =
+      .ok (Vesta.NIFS.prove pp.digest.primary pp.shapeSecondary pp.ckSecondary
+        last.rU2 last.rW2 last.l_u2 last.l_w2 rT) := by
+  have hIsSat2 := (Vesta.isSatRelaxed_eq_true_iff hPed2 pp.shapeSecondary last.rU2 last.rW2).mp
+    hInv.sat_rU2
+  have hIsSatL2 := (Vesta.isSat_eq_true_iff pp.shapeSecondary pp.ckSecondary last.l_u2 last.l_w2).mp
+    hInv.sat_l_u2
+  have hSecPub : pp.shapeSecondary.numPub = 2 := by
+    have hcomp := hComp.secComp
+    unfold compileSecondaryAugmented compileWithPubShape Circuit.compile at hcomp
+    rw [hComp.shapeSec]
+    simpa [R1CSShape.ofCompiled, R1CSShape.numPub, pubWidth_vec] using (compileOps_spec hcomp).1
+  refine (Vesta.NIFS.proveChecked_eq_ok_iff _ _ _ _ _ _ _ _ _).mpr ?_
+  exact ⟨hIsSat2.2.1.1, hIsSat2.1, hIsSat2.2.1.2.1, hIsSat2.2.1.2.2.1,
+    hIsSatL2.2.1.2.1, by rw [hInv.rU2_x_size, hSecPub], by rw [hInv.l_u2_x_size, hSecPub], rfl⟩
+
+private noncomputable def realSuffixVec {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (advs : Nat → UserH)
+    (k rem : Nat) (prev : RecursiveSNARK arity) : ProbComp (Option (PublicIVCHeader arity)) := do
+  let bs ← BlindingSchedule.uniformVec rem
+  let rTnifsU2 ← $ᵗ PallasFp
+  let res : Except String (PublicIVCHeader arity) := do
+    let last ← proveStepsFrom pp advs (fun j => bs.toArray.getD j {}) k rem prev
+    let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+      pp.ckSecondary last.rU2 last.rW2 last.l_u2 last.l_w2 rTnifsU2
+    pure ⟨last.rU1, last.rU2, last.l_u2, nifsU2, last.zi, last.ri1, last.ri2⟩
+  pure res.toOption
+
+private lemma simSuffixAcc_eq_simIVCHeaderWithStates {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (z0 : Vector VestaFp arity)
+    (stateAt : Nat → Vector VestaFp arity) :
+    ∀ (rem k : Nat) (acc : IVCHeaderAcc arity),
+      simSuffixAcc pp z0 stateAt k rem acc =ᵈ
+        (do
+          let bs ← BlindingSchedule.uniformVec rem
+          let rTnifsU2 ← $ᵗ PallasFp
+          let (rU1F, rU2F, lu2F, zF, ri1F, ri2F) :=
+            (List.range rem).foldl
+              (fun a idx => simStepAcc pp z0 stateAt (k + idx) (bs.toArray.getD idx {}) a) acc
+          let commTnifsU2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] rTnifsU2
+          pure ⟨rU1F, rU2F, lu2F, ⟨commTnifsU2⟩, zF, ri1F, ri2F⟩)
+  | 0, k, (rU1F, rU2F, lu2F, zF, ri1F, ri2F) => by
+      simp [simSuffixAcc, BlindingSchedule.uniformVec, pure_bind]
+  | m + 1, k, acc => by
+      have ih := simSuffixAcc_eq_simIVCHeaderWithStates pp z0 stateAt m (k + 1)
+      refine EvalDistEq.trans ?_ (EvalDistEq.bind_left (uniformVec_succ_evalDistEq m) _).symm
+      simp only [bind_assoc, pure_bind, List.range_succ_eq_map, List.foldl_cons, List.foldl_map,
+        Nat.add_zero, consBlinds_getD_zero, consBlinds_getD_succ]
+      refine EvalDistEq.bind_right _ fun b0 => ?_
+      simpa [simStepAcc, Nat.add_assoc, Nat.add_comm 1] using ih (simStepAcc pp z0 stateAt k b0 acc)
+
+private lemma realSuffixVec_hiding {C : Type u} {arity : Nat} {UserH : Type}
+    [StepCircuit VestaFp C arity UserH] {step : C}
+    {stepSpec : Spec VestaFp UserH (Vec arity) (Vec arity)}
+    {pp : PublicParams arity UserH}
+    (hComp : CompiledPublicParams step pp) (hStep : LawfulStepCircuit step stepSpec)
+    (hGen : ValidNovaZKGenerators pp)
+    (hPed1 : Pallas.PedersenHomomorphic pp.ckPrimary)
+    (hPed2 : Vesta.PedersenHomomorphic pp.ckSecondary)
+    (hVal : pp.shapePrimary.minGenerators ≤ pp.ckPrimary.gens.size ∧
+      pp.shapeSecondary.minGenerators ≤ pp.ckSecondary.gens.size)
+    (hPrimLe : ∀ adv p, (pp.compiledPrimary.witgen adv p).size ≤ pp.ckPrimary.gens.size)
+    (hSecLe : ∀ adv p, (pp.compiledSecondary.witgen adv p).size ≤ pp.ckSecondary.gens.size)
+    (traj : Nat → Vector VestaFp arity) (advs : Nat → UserH) (extraSteps : Nat)
+    (hPre : ∀ j ≤ extraSteps, stepSpec.pre (traj j))
+    (hExact : ∀ j ≤ extraSteps, ExactHonestStep step (advs j) (traj j) (traj (j + 1)))
+    (hNoWrap : (extraSteps + 1) * 2 ^ nifsChallBits < min Pasta.p Pasta.q) :
+    ∀ (rem k : Nat) (_hk : 1 ≤ k) (_hSum : k + rem = extraSteps + 1) (prev : RecursiveSNARK arity),
+      IVCInvariant stepSpec pp (traj 0) k prev →
+      prev.zi = traj k →
+      realSuffixVec pp advs k rem prev =ᵈ
+        (some <$> simSuffixAcc pp (traj 0) traj k rem (snarkHdrAcc prev))
+  | 0, k, _hk, _hSum, last, hInv, hzi => by
+      have hOk : ∀ rT : PallasFp,
+          Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary pp.ckSecondary
+            last.rU2 last.rW2 last.l_u2 last.l_w2 rT =
+          .ok (Vesta.NIFS.prove pp.digest.primary pp.shapeSecondary pp.ckSecondary
+            last.rU2 last.rW2 last.l_u2 last.l_w2 rT) :=
+        ivcInvariant_nifsU2_proveChecked_ok hComp hPed2 hInv
+      have hCT2 := fun rT =>
+        Vesta.commitT_eq_spec hPed2 pp.shapeSecondary last.rU2 last.rW2 last.l_u2 last.l_w2 rT
+          (le_trans (Nat.le_max_right _ _) hVal.2)
+      let T : Array PallasFp := computeCrossTerm pp.shapeSecondary last.rU2.u
+        (R1CSShape.assembleRelaxed last.rW2.W last.rU2.u last.rU2.x)
+        (R1CSShape.assemble last.l_w2.W last.l_u2.x)
+      have hTSize : T.size ≤ pp.ckSecondary.gens.size := by
+        rw [computeCrossTerm_size]
+        exact le_trans (Nat.le_max_right _ _) hVal.2
+      simp only [realSuffixVec, simSuffixAcc, BlindingSchedule.uniformVec, proveStepsFrom,
+        pure_bind, map_eq_bind_pure_comp, bind_assoc]
+      have hRewrite :
+          (fun rTnifsU2 : PallasFp =>
+            (pure (do
+              let last_1 ← Except.ok last
+              let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+                pp.ckSecondary last_1.rU2 last_1.rW2 last_1.l_u2 last_1.l_w2 rTnifsU2
+              Except.ok (PublicIVCHeader.mk last_1.rU1 last_1.rU2 last_1.l_u2 nifsU2
+                last_1.zi last_1.ri1 last_1.ri2)).toOption : ProbComp (Option (PublicIVCHeader arity)))) =
+          (fun rTnifsU2 : PallasFp =>
+            (pure (some (PublicIVCHeader.mk last.rU1 last.rU2 last.l_u2
+              ⟨BellaNova.Vesta.commitBlindedAffine pp.ckSecondary T rTnifsU2⟩
+              last.zi last.ri1 last.ri2)) :
+              ProbComp (Option (PublicIVCHeader arity)))) := by
+        funext rT
+        rw [except_ok_bind, hOk rT, except_ok_bind]
+        dsimp only [Vesta.NIFS.prove]
+        rw [(hCT2 rT).2, (hCT2 rT).1]
+        rfl
+      have hFinal :
+          (($ᵗ PallasFp) >>= fun rTnifsU2 =>
+            (pure (some (PublicIVCHeader.mk last.rU1 last.rU2 last.l_u2
+              ⟨BellaNova.Vesta.commitBlindedAffine pp.ckSecondary T rTnifsU2⟩
+              last.zi last.ri1 last.ri2)) :
+              ProbComp (Option (PublicIVCHeader arity)))) =ᵈ
+          (($ᵗ PallasFp) >>= fun rTnifsU2 =>
+            (pure (some (PublicIVCHeader.mk last.rU1 last.rU2 last.l_u2
+              ⟨BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] rTnifsU2⟩
+              last.zi last.ri1 last.ri2)) :
+              ProbComp (Option (PublicIVCHeader arity)))) :=
+        vesta_commitBlinded_bind_hiding hPed2 hGen.blindSecondary hGen.cardSecondary T hTSize
+          (fun comm => pure (some (PublicIVCHeader.mk last.rU1 last.rU2 last.l_u2
+            ⟨comm⟩ last.zi last.ri1 last.ri2)))
+      calc (($ᵗ PallasFp) >>= fun rTnifsU2 =>
+            pure (do
+              let last_1 ← Except.ok last
+              let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+                pp.ckSecondary last_1.rU2 last_1.rW2 last_1.l_u2 last_1.l_w2 rTnifsU2
+              Except.ok (PublicIVCHeader.mk last_1.rU1 last_1.rU2 last_1.l_u2 nifsU2
+                last_1.zi last_1.ri1 last_1.ri2)).toOption)
+          = _ := by rw [hRewrite]
+        _ =ᵈ _ := hFinal
+        _ = (do let rTnifsU2 ← $ᵗ PallasFp; pure (some ⟨last.rU1, last.rU2, last.l_u2,
+              ⟨BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] rTnifsU2⟩,
+              last.zi, last.ri1, last.ri2⟩)) := rfl
+  | m + 1, k, hk, hSum, prev, hInv, hzi => by
+      have hkLe : k ≤ extraSteps := by omega
+      have hNoWrapNext : (k + 1) * 2 ^ nifsChallBits < min Pasta.p Pasta.q := by
+        calc (k + 1) * 2 ^ nifsChallBits ≤ (extraSteps + 1) * 2 ^ nifsChallBits :=
+              Nat.mul_le_mul_right _ (by omega)
+          _ < min Pasta.p Pasta.q := hNoWrap
+      have ih := realSuffixVec_hiding hComp hStep hGen hPed1 hPed2 hVal hPrimLe hSecLe
+        traj advs extraSteps hPre hExact hNoWrap m (k + 1) (by omega) (by omega)
+      refine (EvalDistEq.bind_left (uniformVec_succ_evalDistEq m) _).trans ?_
+      simp only [bind_assoc, pure_bind]
+      have hStepPointwise :
+          (do
+            let b ← BlindingSchedule.uniform
+            let rest ← BlindingSchedule.uniformVec m
+            let rTnifsU2 ← $ᵗ PallasFp
+            let res : Except String (PublicIVCHeader arity) := do
+              let last ← proveStepsFrom pp advs
+                (fun j => (consBlinds b rest).toArray.getD j {}) k (m + 1) prev
+              let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+                pp.ckSecondary last.rU2 last.rW2 last.l_u2 last.l_w2 rTnifsU2
+              pure ⟨last.rU1, last.rU2, last.l_u2, nifsU2, last.zi, last.ri1, last.ri2⟩
+            pure res.toOption) =ᵈ
+          (do
+            let b ← BlindingSchedule.uniform
+            let next := Classical.choose (RecursiveSNARK.step_complete_exact hComp hStep hPed1 hPed2
+              hInv hNoWrapNext (advs k) (hzi ▸ hPre k hkLe) (hzi ▸ hExact k hkLe) b);
+            some <$> simSuffixAcc pp (traj 0) traj (k + 1) m (snarkHdrAcc next)) := by
+        refine EvalDistEq.bind_right _ fun b => ?_
+        obtain ⟨hStepOk, hNextZi, hNextInv⟩ := Classical.choose_spec
+          (RecursiveSNARK.step_complete_exact hComp hStep hPed1 hPed2
+            hInv hNoWrapNext (advs k) (hzi ▸ hPre k hkLe) (hzi ▸ hExact k hkLe) b)
+        have hEqStep :
+            (do
+              let rest ← BlindingSchedule.uniformVec m
+              let rTnifsU2 ← $ᵗ PallasFp
+              let res : Except String (PublicIVCHeader arity) := do
+                let last ← proveStepsFrom pp advs
+                  (fun j => (consBlinds b rest).toArray.getD j {}) k (m + 1) prev
+                let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+                  pp.ckSecondary last.rU2 last.rW2 last.l_u2 last.l_w2 rTnifsU2
+                pure ⟨last.rU1, last.rU2, last.l_u2, nifsU2, last.zi, last.ri1, last.ri2⟩
+              pure res.toOption) =
+            realSuffixVec pp advs (k + 1) m
+              (Classical.choose (RecursiveSNARK.step_complete_exact hComp hStep hPed1 hPed2
+                hInv hNoWrapNext (advs k) (hzi ▸ hPre k hkLe) (hzi ▸ hExact k hkLe) b)) := by
+          simp only [realSuffixVec]
+          refine congrArg (BlindingSchedule.uniformVec m >>= ·) (funext fun rest => ?_)
+          refine congrArg (($ᵗ PallasFp) >>= ·) (funext fun rTnifsU2 => ?_)
+          refine congrArg (fun x : Except String (PublicIVCHeader arity) =>
+            (pure x.toOption : ProbComp (Option (PublicIVCHeader arity)))) ?_
+          conv_lhs =>
+            rw [proveStepsFrom, consBlinds_getD_zero, hStepOk, except_ok_bind]
+            simp only [consBlinds_getD_succ]
+        rw [hEqStep]
+        exact ih _ hNextInv hNextZi
+      refine hStepPointwise.trans ?_
+      have hevalK : pp.evalStep (advs k) prev.zi = traj (k + 1) := by
+        rw [hzi]; exact (PublicParams.evalStep_exact hComp hStep (hExact k hkLe)).1
+      let T2 : Array PallasFp :=
+        computeCrossTerm pp.shapeSecondary prev.rU2.u
+          (R1CSShape.assembleRelaxed prev.rW2.W prev.rU2.u prev.rU2.x)
+          (R1CSShape.assemble prev.l_w2.W prev.l_u2.x)
+      let rU2_of (cT2 : BellaNova.Vesta.Affine) : Vesta.RelaxedR1CSInstance :=
+        prev.rU2.fold prev.l_u2 cT2
+          (Vesta.NIFS.challenge pp.digest.primary prev.rU2 prev.l_u2 cT2)
+      let secFwd : VestaFp := VestaFp.ofNat (prev.l_u2.x.getD 1 PallasFp.zero).toNat
+      let h1Out_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) :=
+        ivcHashPrimary pp.digest.primary (k + 1) (traj 0) (traj (k + 1))
+          (rU2_of cT2).toCycleInstance rNext1
+      let pub1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) : Array VestaFp :=
+        #[h1Out_of cT2 rNext1, secFwd]
+      let adv1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) : PrimaryAdvice arity UserH :=
+        { userAdvice := advs k, ppDigest := pp.digest.primary, i := VestaFp.ofNat k,
+          z0 := traj 0, zi := prev.zi, U2 := prev.rU2.toCycleInstance,
+          u2 := prev.l_u2.toCycleInstance, commT2 := cT2.toCurvePoint,
+          ri := prev.ri1, rNext := rNext1 }
+      let W1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) : Array VestaFp :=
+        pp.compiledPrimary.witgen (adv1_of cT2 rNext1) (pub1_of cT2 rNext1)
+      let T1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (_ : BellaNova.Pallas.Affine) :
+          Array VestaFp :=
+        computeCrossTerm pp.shapePrimary prev.rU1.u
+          (R1CSShape.assembleRelaxed prev.rW1.W prev.rU1.u prev.rU1.x)
+          (R1CSShape.assemble (W1_of cT2 rNext1) (pub1_of cT2 rNext1))
+      let u1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (cW1 : BellaNova.Pallas.Affine) :
+          Pallas.R1CSInstance :=
+        ⟨cW1, pub1_of cT2 rNext1⟩
+      let rU1_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp)
+          (cW1 cT1 : BellaNova.Pallas.Affine) : Pallas.RelaxedR1CSInstance :=
+        prev.rU1.fold (u1_of cT2 rNext1 cW1) cT1
+          (Pallas.NIFS.challenge pp.digest.secondary prev.rU1 (u1_of cT2 rNext1 cW1) cT1)
+      let h2Out_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+          (cW1 cT1 : BellaNova.Pallas.Affine) : PallasFp :=
+        ivcHashSecondary pp.digest.secondary (k + 1)
+          (rU1_of cT2 rNext1 cW1 cT1).toCycleInstance rNext2
+      let pub2_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+          (cW1 cT1 : BellaNova.Pallas.Affine) : Array PallasFp :=
+        #[PallasFp.ofNat (h1Out_of cT2 rNext1).toNat, h2Out_of cT2 rNext1 rNext2 cW1 cT1]
+      let adv2_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+          (cW1 cT1 : BellaNova.Pallas.Affine) : SecondaryAdvice :=
+        { ppDigest := pp.digest.secondary, i := PallasFp.ofNat k, U1 := prev.rU1.toCycleInstance,
+          u1 := (u1_of cT2 rNext1 cW1).toCycleInstance, commT1 := cT1.toCurvePoint,
+          ri := prev.ri2, rNext := rNext2 }
+      let W2_of (cT2 : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+          (cW1 cT1 : BellaNova.Pallas.Affine) : Array PallasFp :=
+        pp.compiledSecondary.witgen (adv2_of cT2 rNext1 rNext2 cW1 cT1)
+          (pub2_of cT2 rNext1 rNext2 cW1 cT1)
+      let G : BellaNova.Vesta.Affine → BellaNova.Pallas.Affine → BellaNova.Pallas.Affine →
+          BellaNova.Vesta.Affine → VestaFp → PallasFp →
+          ProbComp (Option (PublicIVCHeader arity)) := fun cT2 cW1 cT1 cW2 rN1 rN2 =>
+        some <$> simSuffixAcc pp (traj 0) traj (k + 1) m
+          (rU1_of cT2 rN1 cW1 cT1, rU2_of cT2, ⟨cW2, pub2_of cT2 rN1 rN2 cW1 cT1⟩,
+            traj (k + 1), rN1, rN2)
+      have hStepBind : ∀ b,
+          (let next := Classical.choose (RecursiveSNARK.step_complete_exact hComp hStep hPed1 hPed2
+              hInv hNoWrapNext (advs k) (hzi ▸ hPre k hkLe) (hzi ▸ hExact k hkLe) b);
+            some <$> simSuffixAcc pp (traj 0) traj (k + 1) m (snarkHdrAcc next)) =
+          (let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary T2 b.rT2
+            let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (W1_of cT2 b.rNext1) b.rW1
+            let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary
+              (T1_of cT2 b.rNext1 cW1) b.rT1
+            let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary
+              (W2_of cT2 b.rNext1 b.rNext2 cW1 cT1) b.rW2
+            G cT2 cW1 cT1 cW2 b.rNext1 b.rNext2) := by
+        intro b
+        obtain ⟨hStepOk, _⟩ := Classical.choose_spec
+          (RecursiveSNARK.step_complete_exact hComp hStep hPed1 hPed2
+            hInv hNoWrapNext (advs k) (hzi ▸ hPre k hkLe) (hzi ▸ hExact k hkLe) b)
+        obtain ⟨hAcc, _⟩ := step_hdrAcc_eq hPed2 hVal hPrimLe hSecLe hk hInv.z0_eq hInv.step_eq
+          hInv.rU1_x_size hInv.rU2_x_size hInv.l_u2_x_size (advs k) b hStepOk hevalK
+        dsimp only
+        rw [hAcc]
+      have hT2Sz : T2.size ≤ pp.ckSecondary.gens.size := by
+        rw [computeCrossTerm_size]; exact le_trans (Nat.le_max_right _ _) hVal.2
+      have hT1Sz : ∀ cT2 rN1 cW1, (T1_of cT2 rN1 cW1).size ≤ pp.ckPrimary.gens.size := by
+        intro cT2 rN1 cW1
+        rw [computeCrossTerm_size]; exact le_trans (Nat.le_max_right _ _) hVal.1
+      have hZeroEq : ∀ b : BlindingSchedule,
+          (let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] b.rT2
+            let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[] b.rW1
+            let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[] b.rT1
+            let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] b.rW2
+            G cT2 cW1 cT1 cW2 b.rNext1 b.rNext2) =
+          (some <$> simSuffixAcc pp (traj 0) traj (k + 1) m
+            (simStepAcc pp (traj 0) traj k b (snarkHdrAcc prev))) := by
+        intro b
+        have hk0 : (k == 0) = false := by simp [show k ≠ 0 by omega]
+        simp only [G, simStepAcc, snarkHdrAcc, prepareSimIVCStep, finishSimIVCStep, hk0,
+          Bool.false_eq_true, ↓reduceIte, rU1_of, rU2_of, u1_of, pub1_of, pub2_of, h1Out_of,
+          h2Out_of, secFwd]
+      calc (do
+            let b ← BlindingSchedule.uniform
+            let next := Classical.choose (RecursiveSNARK.step_complete_exact hComp hStep hPed1 hPed2
+              hInv hNoWrapNext (advs k) (hzi ▸ hPre k hkLe) (hzi ▸ hExact k hkLe) b);
+            some <$> simSuffixAcc pp (traj 0) traj (k + 1) m (snarkHdrAcc next))
+          = (do
+              let b ← BlindingSchedule.uniform
+              let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary T2 b.rT2
+              let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (W1_of cT2 b.rNext1) b.rW1
+              let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary
+                (T1_of cT2 b.rNext1 cW1) b.rT1
+              let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary
+                (W2_of cT2 b.rNext1 b.rNext2 cW1 cT1) b.rW2
+              G cT2 cW1 cT1 cW2 b.rNext1 b.rNext2) := by
+            congr 1; funext b; exact hStepBind b
+        _ =ᵈ (do
+              let b ← BlindingSchedule.uniform
+              let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] b.rT2
+              let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[] b.rW1
+              let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[] b.rT1
+              let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] b.rW2
+              G cT2 cW1 cT1 cW2 b.rNext1 b.rNext2) :=
+            peel_step_blinds hGen hPed1 hPed2 T2 hT2Sz W1_of (fun _ _ => hPrimLe _ _)
+              T1_of hT1Sz W2_of (fun _ _ _ _ _ => hSecLe _ _) G
+        _ = (some <$> simSuffixAcc pp (traj 0) traj k (m + 1) (snarkHdrAcc prev)) := by
+            simp only [simSuffixAcc, map_eq_bind_pure_comp, bind_assoc]
+            congr 1; funext b
+            simpa [map_eq_bind_pure_comp] using hZeroEq b
+
 /-- **Unconditional Perfect Witness Hiding of the IVC Header (All `N ≥ 1`) & Full `N = 1` Hiding (`D19`)**:
 in the **standard model** (with **zero** hash or ROM assumptions, relying solely on
 `pallas_pedersen_perfectlyHiding` and `vesta_pedersen_perfectlyHiding` under `ValidNovaZKGenerators pp`):
@@ -955,7 +2472,190 @@ theorem ivcHeader_witness_perfectlyHiding {C : Type u} {arity : Nat} {UserH : Ty
     (realHeader =ᵈ (some <$> simIVCHeaderWithStates pp extraSteps (traj 0) traj)) ∧
     (extraSteps = 0 →
       realHeader =ᵈ (some <$> simIVCHeader pp 0 (traj 0) (traj 1))) := by
-  sorry
+  have ⟨hPed1, hPed2, hVal1, hVal2⟩ := validZK_pedersen hComp hGen
+  have hVal : pp.shapePrimary.minGenerators ≤ pp.ckPrimary.gens.size ∧
+      pp.shapeSecondary.minGenerators ≤ pp.ckSecondary.gens.size := ⟨hVal1, hVal2⟩
+  have hInitZero := RecursiveSNARK.init_complete_exact hComp hStep hPed1 hPed2
+    (traj 0) (traj 1) (advs 0) (hPre 0 (Nat.zero_le _)) (hExact 0 (Nat.zero_le _)) {}
+  have heval0 : pp.evalStep (advs 0) (traj 0) = traj 1 :=
+    (PublicParams.evalStep_exact hComp hStep (hExact 0 (Nat.zero_le _))).1
+  obtain ⟨_, hPrimLe, hSecLe⟩ := init_hdrAcc_eq hComp hStep hPed1 (traj 0) (traj 1) (advs 0) {}
+    (Classical.choose_spec hInitZero).1 heval0
+  have hMain :
+      (do
+        let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
+        let rTnifsU2 ← $ᵗ PallasFp
+        let res : Except String (PublicIVCHeader arity) := do
+          let recSnark ← RecursiveSNARK.proveSteps pp (traj 0) advs
+            (fun j => blinds.toArray.getD j {}) extraSteps
+          let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+            pp.ckSecondary recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rTnifsU2
+          pure ⟨recSnark.rU1, recSnark.rU2, recSnark.l_u2, nifsU2,
+                recSnark.zi, recSnark.ri1, recSnark.ri2⟩
+        pure res.toOption) =ᵈ
+      (some <$> simIVCHeaderWithStates pp extraSteps (traj 0) traj) := by
+    let rU1_0 := Pallas.RelaxedR1CSInstance.default 2
+    let rW1_0 := RelaxedR1CSWitness.default pp.shapePrimary
+    let rU2_0 := Vesta.RelaxedR1CSInstance.default 2
+    let h1Out (rNext1 : VestaFp) :=
+      ivcHashPrimary pp.digest.primary 1 (traj 0) (traj 1) rU2_0.toCycleInstance rNext1
+    let pub1 (rNext1 : VestaFp) : Array VestaFp := #[h1Out rNext1, VestaFp.zero]
+    let adv1 (rNext1 : VestaFp) : PrimaryAdvice arity UserH :=
+      PrimaryAdvice.mkBase (advs 0) pp.digest.primary (traj 0) rNext1
+    let W1 (rNext1 : VestaFp) : Array VestaFp :=
+      pp.compiledPrimary.witgen (adv1 rNext1) (pub1 rNext1)
+    let T1 (_ : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (_ : BellaNova.Pallas.Affine) :
+        Array VestaFp :=
+      computeCrossTerm pp.shapePrimary rU1_0.u
+        (R1CSShape.assembleRelaxed rW1_0.W rU1_0.u rU1_0.x)
+        (R1CSShape.assemble (W1 rNext1) (pub1 rNext1))
+    let u1_of (cW1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) : Pallas.R1CSInstance :=
+      ⟨cW1, pub1 rNext1⟩
+    let rU1_of (cW1 cT1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) :
+        Pallas.RelaxedR1CSInstance :=
+      rU1_0.fold (u1_of cW1 rNext1) cT1
+        (Pallas.NIFS.challenge pp.digest.secondary rU1_0 (u1_of cW1 rNext1) cT1)
+    let h2Out_of (cW1 cT1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp) :=
+      ivcHashSecondary pp.digest.secondary 1 (rU1_of cW1 cT1 rNext1).toCycleInstance rNext2
+    let pub2_of (cW1 cT1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp) :
+        Array PallasFp :=
+      #[PallasFp.ofNat (h1Out rNext1).toNat, h2Out_of cW1 cT1 rNext1 rNext2]
+    let adv2_of (cW1 cT1 : BellaNova.Pallas.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp) :
+        SecondaryAdvice :=
+      SecondaryAdvice.mkBase pp.digest.secondary
+        (u1_of cW1 rNext1).toCycleInstance cT1.toCurvePoint rNext2
+    let W2_of (_ : BellaNova.Vesta.Affine) (rNext1 : VestaFp) (rNext2 : PallasFp)
+        (cW1 cT1 : BellaNova.Pallas.Affine) : Array PallasFp :=
+      pp.compiledSecondary.witgen (adv2_of cW1 cT1 rNext1 rNext2)
+        (pub2_of cW1 cT1 rNext1 rNext2)
+    let G : BellaNova.Vesta.Affine → BellaNova.Pallas.Affine → BellaNova.Pallas.Affine →
+        BellaNova.Vesta.Affine → VestaFp → PallasFp →
+        ProbComp (Option (PublicIVCHeader arity)) := fun _ cW1 cT1 cW2 rN1 rN2 =>
+      some <$> simSuffixAcc pp (traj 0) traj 1 extraSteps
+        (rU1_of cW1 cT1 rN1, rU2_0, ⟨cW2, pub2_of cW1 cT1 rN1 rN2⟩, traj 1, rN1, rN2)
+    have hPeel0 :
+        (do
+          let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
+          let rTnifsU2 ← $ᵗ PallasFp
+          let res : Except String (PublicIVCHeader arity) := do
+            let recSnark ← RecursiveSNARK.proveSteps pp (traj 0) advs
+              (fun j => blinds.toArray.getD j {}) extraSteps
+            let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+              pp.ckSecondary recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rTnifsU2
+            pure ⟨recSnark.rU1, recSnark.rU2, recSnark.l_u2, nifsU2,
+                  recSnark.zi, recSnark.ri1, recSnark.ri2⟩
+          pure res.toOption) =ᵈ
+        (do
+          let b0 ← BlindingSchedule.uniform
+          let s0 := Classical.choose (RecursiveSNARK.init_complete_exact hComp hStep hPed1 hPed2
+            (traj 0) (traj 1) (advs 0) (hPre 0 (Nat.zero_le _)) (hExact 0 (Nat.zero_le _)) b0);
+          some <$> simSuffixAcc pp (traj 0) traj 1 extraSteps (snarkHdrAcc s0)) := by
+      refine (EvalDistEq.bind_left (uniformVec_succ_evalDistEq extraSteps) _).trans ?_
+      simp only [bind_assoc, pure_bind]
+      refine EvalDistEq.bind_right _ fun b0 => ?_
+      obtain ⟨hInitOk, hs0Zi, hs0Inv⟩ := Classical.choose_spec
+        (RecursiveSNARK.init_complete_exact hComp hStep hPed1 hPed2
+          (traj 0) (traj 1) (advs 0) (hPre 0 (Nat.zero_le _)) (hExact 0 (Nat.zero_le _)) b0)
+      let s0 := Classical.choose (RecursiveSNARK.init_complete_exact hComp hStep hPed1 hPed2
+        (traj 0) (traj 1) (advs 0) (hPre 0 (Nat.zero_le _)) (hExact 0 (Nat.zero_le _)) b0)
+      have hSub :
+          (do
+            let rest ← BlindingSchedule.uniformVec extraSteps
+            let rTnifsU2 ← $ᵗ PallasFp
+            let res : Except String (PublicIVCHeader arity) := do
+              let recSnark ← RecursiveSNARK.proveSteps pp (traj 0) advs
+                (fun j => (consBlinds b0 rest).toArray.getD j {}) extraSteps
+              let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+                pp.ckSecondary recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rTnifsU2
+              pure ⟨recSnark.rU1, recSnark.rU2, recSnark.l_u2, nifsU2,
+                    recSnark.zi, recSnark.ri1, recSnark.ri2⟩
+            pure res.toOption) =
+          realSuffixVec pp advs 1 extraSteps s0 := by
+        simp only [realSuffixVec]
+        refine congrArg (BlindingSchedule.uniformVec extraSteps >>= ·) (funext fun rest => ?_)
+        refine congrArg (($ᵗ PallasFp) >>= ·) (funext fun rTnifsU2 => ?_)
+        refine congrArg (fun x : Except String (PublicIVCHeader arity) =>
+          (pure x.toOption : ProbComp (Option (PublicIVCHeader arity)))) ?_
+        rw [proveSteps_eq_init_bind_from, consBlinds_getD_zero, hInitOk, except_ok_bind]
+        simp only [consBlinds_getD_succ]
+        dsimp only [s0]
+      rw [hSub]
+      exact realSuffixVec_hiding hComp hStep hGen hPed1 hPed2 hVal hPrimLe hSecLe
+        traj advs extraSteps hPre hExact hNoWrap extraSteps 1 (le_refl 1) (by omega) s0 hs0Inv hs0Zi
+    have hSimTop := simSuffixAcc_eq_simIVCHeaderWithStates pp (traj 0) traj (extraSteps + 1) 0
+      (Pallas.RelaxedR1CSInstance.default 2, Vesta.RelaxedR1CSInstance.default 2,
+        Vesta.R1CSInstance.ofCycleInstance (defaultCycleR1CSInstance 2 4),
+        traj 0, VestaFp.zero, PallasFp.zero)
+    simp only [Nat.zero_add] at hSimTop
+    have hT1Sz : ∀ cT2 rN1 cW1, (T1 cT2 rN1 cW1).size ≤ pp.ckPrimary.gens.size := by
+      intro cT2 rN1 cW1
+      rw [computeCrossTerm_size]; exact le_trans (Nat.le_max_right _ _) hVal.1
+    refine hPeel0.trans ?_
+    have hStep0Bind :
+        (do
+          let b0 ← BlindingSchedule.uniform
+          let s0 := Classical.choose (RecursiveSNARK.init_complete_exact hComp hStep hPed1 hPed2
+            (traj 0) (traj 1) (advs 0) (hPre 0 (Nat.zero_le _)) (hExact 0 (Nat.zero_le _)) b0);
+          some <$> simSuffixAcc pp (traj 0) traj 1 extraSteps (snarkHdrAcc s0)) =
+        (do
+          let b0 ← BlindingSchedule.uniform
+          let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] b0.rT2
+          let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (W1 b0.rNext1) b0.rW1
+          let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary (T1 cT2 b0.rNext1 cW1) b0.rT1
+          let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary
+            (W2_of cT2 b0.rNext1 b0.rNext2 cW1 cT1) b0.rW2
+          G cT2 cW1 cT1 cW2 b0.rNext1 b0.rNext2) := by
+      congr 1; funext b0
+      obtain ⟨hInitOk, _⟩ := Classical.choose_spec
+        (RecursiveSNARK.init_complete_exact hComp hStep hPed1 hPed2
+          (traj 0) (traj 1) (advs 0) (hPre 0 (Nat.zero_le _)) (hExact 0 (Nat.zero_le _)) b0)
+      obtain ⟨hAcc, _⟩ := init_hdrAcc_eq hComp hStep hPed1 (traj 0) (traj 1) (advs 0) b0
+        hInitOk heval0
+      dsimp only
+      rw [hAcc]
+    have hPeelZero := peel_step_blinds hGen hPed1 hPed2 #[] (Nat.zero_le _)
+      (fun _ => W1) (fun _ _ => hPrimLe _ _) T1 hT1Sz W2_of (fun _ _ _ _ _ => hSecLe _ _) G
+    have hZeroSim :
+        (do
+          let b0 ← BlindingSchedule.uniform
+          let cT2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] b0.rT2
+          let cW1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[] b0.rW1
+          let cT1 := BellaNova.Pallas.commitBlindedAffine pp.ckPrimary #[] b0.rT1
+          let cW2 := BellaNova.Vesta.commitBlindedAffine pp.ckSecondary #[] b0.rW2
+          G cT2 cW1 cT1 cW2 b0.rNext1 b0.rNext2) =
+        (some <$> simSuffixAcc pp (traj 0) traj 0 (extraSteps + 1)
+          (Pallas.RelaxedR1CSInstance.default 2, Vesta.RelaxedR1CSInstance.default 2,
+            Vesta.R1CSInstance.ofCycleInstance (defaultCycleR1CSInstance 2 4),
+            traj 0, VestaFp.zero, PallasFp.zero)) := by
+      dsimp only [G, rU1_of, u1_of, pub1, pub2_of, h2Out_of, h1Out, rU1_0, rU2_0]
+      simp only [simSuffixAcc, simStepAcc, prepareSimIVCStep, finishSimIVCStep, beq_self_eq_true,
+        ↓reduceIte, map_eq_bind_pure_comp, bind_assoc, Nat.zero_add]
+    have hSimMap :
+        (some <$> simSuffixAcc pp (traj 0) traj 0 (extraSteps + 1)
+          (Pallas.RelaxedR1CSInstance.default 2, Vesta.RelaxedR1CSInstance.default 2,
+            Vesta.R1CSInstance.ofCycleInstance (defaultCycleR1CSInstance 2 4),
+            traj 0, VestaFp.zero, PallasFp.zero)) =ᵈ
+        (some <$> simIVCHeaderWithStates pp extraSteps (traj 0) traj) := by
+      have hB := EvalDistEq.bind_left hSimTop (pure ∘ some)
+      simp only [simStepAcc, bind_assoc, pure_bind] at hB
+      simpa only [simIVCHeaderWithStates, map_eq_bind_pure_comp, bind_assoc, pure_bind] using hB
+    calc (do
+          let b0 ← BlindingSchedule.uniform
+          let s0 := Classical.choose (RecursiveSNARK.init_complete_exact hComp hStep hPed1 hPed2
+            (traj 0) (traj 1) (advs 0) (hPre 0 (Nat.zero_le _)) (hExact 0 (Nat.zero_le _)) b0);
+          some <$> simSuffixAcc pp (traj 0) traj 1 extraSteps (snarkHdrAcc s0))
+        = _ := hStep0Bind
+      _ =ᵈ _ := hPeelZero
+      _ = _ := hZeroSim
+      _ =ᵈ _ := hSimMap
+  refine ⟨hMain, ?_⟩
+  intro hZero
+  subst hZero
+  have hSim0 :
+      simIVCHeader pp 0 (traj 0) (traj 1) = simIVCHeaderWithStates pp 0 (traj 0) traj := by
+    simp [simIVCHeader, simIVCHeaderWithStates]
+  rw [hSim0]
+  exact hMain
 
 /-- **Standalone 2-Stage Salted-`ivcHashPrimary` Hiding Adversary (`G3`, `Finding 11`, `D19` Layer B)**:
 models the non-tautological cryptographic hiding game on `ivcHashPrimary` under an unrevealed
@@ -1002,6 +2702,395 @@ justification of `SaltedPrimaryHashAdversary` hiding (`D19` Layer B). -/
 abbrev PrimaryHashROSpec (arity : Nat) : OracleSpec (IVCStateHashInput arity 2 4 VestaFp) :=
   IVCStateHashInput arity 2 4 VestaFp →ₒ VestaFp
 
+private noncomputable def primaryHashROImpl (arity : Nat) :
+    QueryImpl (unifSpec + PrimaryHashROSpec arity)
+      (StateT (PrimaryHashROSpec arity).QueryCache ProbComp) :=
+  (QueryImpl.ofLift unifSpec (StateT (PrimaryHashROSpec arity).QueryCache ProbComp)) +
+    (PrimaryHashROSpec arity).randomOracle
+
+private noncomputable def flaggedPrimaryHashImpl {arity : Nat}
+    (rSalt : VestaFp) (qTarget? : Option (IVCStateHashInput arity 2 4 VestaFp))
+    (hFull : VestaFp) :
+    QueryImpl (unifSpec + PrimaryHashROSpec arity)
+      (StateT ((PrimaryHashROSpec arity).QueryCache × Bool) ProbComp) :=
+  (⟨fun i s => (fun u => (u, s)) <$> ($ᵗ unifSpec.Range i)⟩ :
+      QueryImpl unifSpec (StateT ((PrimaryHashROSpec arity).QueryCache × Bool) ProbComp)) +
+    (⟨fun q (c, b) =>
+      let b' := b || decide (q.r = rSalt)
+      match qTarget? with
+      | some qT =>
+          if c q = none ∧ q = qT then
+            pure (hFull, (c.cacheQuery qT hFull, b'))
+          else
+            (fun (v, c') => (v, (c', b'))) <$> ((PrimaryHashROSpec arity).randomOracle q).run c
+      | none =>
+          (fun (v, c') => (v, (c', b'))) <$> ((PrimaryHashROSpec arity).randomOracle q).run c⟩ :
+      QueryImpl (PrimaryHashROSpec arity)
+        (StateT ((PrimaryHashROSpec arity).QueryCache × Bool) ProbComp))
+
+private lemma flaggedPrimaryHashImpl_inl_run {arity : Nat}
+    (rSalt : VestaFp) (qT? : Option (IVCStateHashInput arity 2 4 VestaFp))
+    (hFull : VestaFp) (i : unifSpec.Domain)
+    (c : (PrimaryHashROSpec arity).QueryCache) (b : Bool) :
+    (flaggedPrimaryHashImpl rSalt qT? hFull (.inl i)).run (c, b) =
+      (fun u => (u, (c, b))) <$> ($ᵗ unifSpec.Range i) := rfl
+
+private lemma flaggedPrimaryHashImpl_inr_run {arity : Nat}
+    (rSalt : VestaFp) (qT? : Option (IVCStateHashInput arity 2 4 VestaFp))
+    (hFull : VestaFp) (q : IVCStateHashInput arity 2 4 VestaFp)
+    (c : (PrimaryHashROSpec arity).QueryCache) (b : Bool) :
+    (flaggedPrimaryHashImpl rSalt qT? hFull (.inr q)).run (c, b) =
+      (let b' := b || decide (q.r = rSalt)
+      match qT? with
+      | some qT =>
+          if c q = none ∧ q = qT then
+            pure (hFull, (c.cacheQuery qT hFull, b'))
+          else
+            (fun (v, c') => (v, (c', b'))) <$> ((PrimaryHashROSpec arity).randomOracle q).run c
+      | none =>
+          (fun (v, c') => (v, (c', b'))) <$> ((PrimaryHashROSpec arity).randomOracle q).run c) := rfl
+
+private lemma primaryHashROImpl_inl_run {arity : Nat} (i : unifSpec.Domain)
+    (c : (PrimaryHashROSpec arity).QueryCache) :
+    ((primaryHashROImpl arity (.inl i)).run c) =
+      (fun u => (u, c)) <$> ($ᵗ unifSpec.Range i) := by
+  change (liftM ($ᵗ unifSpec.Range i) : StateT _ ProbComp _).run c = _
+  rw [StateT.run_liftM, bind_pure_comp]
+
+private lemma prEvent_bind_congr_prop {α : Type} (mx : ProbComp α) (f g : α → ProbComp Prop)
+    (h : ∀ a, prEvent (f a) = prEvent (g a)) :
+    prEvent (mx >>= f) = prEvent (mx >>= g) := by
+  let _ : MeasurableSpace α := ⊤
+  rw [prEvent_bind_of_discrete, prEvent_bind_of_discrete]
+  exact MeasureTheory.lintegral_congr h
+
+private lemma prEvent_bind_le_of_support_prop {α : Type} (mx : ProbComp α) (f : α → ProbComp Prop)
+    (ε : ℝ≥0∞) (h : ∀ a ∈ support mx, prEvent (f a) ≤ ε) :
+    prEvent (mx >>= f) ≤ ε := by
+  simpa [prEvent_norm] using prEvent_bind_le_of_forall_le_of_support mx f id (by simpa using h)
+
+private lemma flaggedPrimaryHash_fst_eq_roImpl {arity : Nat} {α : Type}
+    (rSalt : VestaFp) (qT : IVCStateHashInput arity 2 4 VestaFp) (hFull : VestaFp)
+    (oa : OracleComp (unifSpec + PrimaryHashROSpec arity) α)
+    (c : (PrimaryHashROSpec arity).QueryCache) (b : Bool) :
+    (fun z => z.1) <$> (simulateQ (flaggedPrimaryHashImpl rSalt (some qT) hFull) oa).run (c, b) =
+      (simulateQ (primaryHashROImpl arity) oa).run'
+        (match c qT with | none => c.cacheQuery qT hFull | some _ => c) := by
+  induction oa using OracleComp.inductionOn generalizing c b with
+  | pure a =>
+      simp [StateT.run'_eq]
+  | query_bind t k ih =>
+      simp only [simulateQ_bind, simulateQ_query, OracleQuery.input_query,
+        OracleQuery.cont_query, id_map, StateT.run_bind, StateT.run'_eq, map_bind]
+      cases t with
+      | inl i =>
+          have hl : (flaggedPrimaryHashImpl rSalt (some qT) hFull (.inl i)).run (c, b) =
+              (fun u => (u, (c, b))) <$> ($ᵗ unifSpec.Range i) := rfl
+          have hr : (primaryHashROImpl arity (.inl i)).run
+              (match c qT with | none => c.cacheQuery qT hFull | some _ => c) =
+              (fun u => (u, match c qT with | none => c.cacheQuery qT hFull | some _ => c)) <$>
+                ($ᵗ unifSpec.Range i) := primaryHashROImpl_inl_run i _
+          rw [hl, hr, bind_map_left, bind_map_left]
+          exact bind_congr fun u => by simpa [StateT.run'_eq] using ih u c b
+      | inr q =>
+          cases hcT : c qT with
+          | some v₀ =>
+              have hne : ¬ (c q = none ∧ q = qT) := by
+                rintro ⟨hcq, rfl⟩
+                rw [hcT] at hcq
+                cases hcq
+              have hl : (flaggedPrimaryHashImpl rSalt (some qT) hFull (.inr q)).run (c, b) =
+                  (fun (v, c') => (v, (c', b || decide (q.r = rSalt)))) <$>
+                    ((PrimaryHashROSpec arity).randomOracle q).run c := by
+                rw [flaggedPrimaryHashImpl_inr_run]
+                simp [hne]
+              have hr : (primaryHashROImpl arity (.inr q)).run c =
+                  ((PrimaryHashROSpec arity).randomOracle q).run c := rfl
+              rw [hl, hr, bind_map_left]
+              cases hcq : c q with
+              | some v =>
+                  rw [randomOracle.run_eq, hcq, pure_bind, pure_bind]
+                  simpa [hcT, StateT.run'_eq] using ih v c (b || decide (q.r = rSalt))
+              | none =>
+                  have hqne : q ≠ qT := by
+                    rintro rfl
+                    rw [hcT] at hcq
+                    cases hcq
+                  rw [randomOracle.run_eq, hcq, bind_assoc, bind_assoc]
+                  refine bind_congr fun v => ?_
+                  rw [pure_bind, pure_bind]
+                  have hc'T : (c.cacheQuery q v) qT = some v₀ := by
+                    rw [OracleSpec.QueryCache.cacheQuery_of_ne c v hqne.symm, hcT]
+                  simpa [hc'T, StateT.run'_eq] using ih v (c.cacheQuery q v) (b || decide (q.r = rSalt))
+          | none =>
+              by_cases hqqT : q = qT
+              · subst q
+                have hcc : c qT = none ∧ qT = qT := ⟨hcT, rfl⟩
+                have hl : (flaggedPrimaryHashImpl rSalt (some qT) hFull (.inr qT)).run (c, b) =
+                    pure (hFull, (c.cacheQuery qT hFull, b || decide (qT.r = rSalt))) := by
+                  rw [flaggedPrimaryHashImpl_inr_run]
+                  simp [hcc]
+                have hr : (primaryHashROImpl arity (.inr qT)).run (c.cacheQuery qT hFull) =
+                    pure (hFull, c.cacheQuery qT hFull) := by
+                  change ((PrimaryHashROSpec arity).randomOracle qT).run (c.cacheQuery qT hFull) = _
+                  rw [randomOracle.run_eq, OracleSpec.QueryCache.cacheQuery_self]
+                rw [hl, hr, pure_bind, pure_bind]
+                simpa [OracleSpec.QueryCache.cacheQuery_self, StateT.run'_eq] using
+                  ih hFull (c.cacheQuery qT hFull) (b || decide (qT.r = rSalt))
+              · have hne : ¬ (c q = none ∧ q = qT) := fun h => hqqT h.2
+                have hl : (flaggedPrimaryHashImpl rSalt (some qT) hFull (.inr q)).run (c, b) =
+                    (fun (v, c') => (v, (c', b || decide (q.r = rSalt)))) <$>
+                      ((PrimaryHashROSpec arity).randomOracle q).run c := by
+                  rw [flaggedPrimaryHashImpl_inr_run]
+                  simp [hne]
+                have hr : (primaryHashROImpl arity (.inr q)).run (c.cacheQuery qT hFull) =
+                    ((PrimaryHashROSpec arity).randomOracle q).run (c.cacheQuery qT hFull) := rfl
+                rw [hl, hr, bind_map_left]
+                have hceq : (c.cacheQuery qT hFull) q = c q :=
+                  OracleSpec.QueryCache.cacheQuery_of_ne c hFull hqqT
+                cases hcq : c q with
+                | some v =>
+                    rw [randomOracle.run_eq, hcq, randomOracle.run_eq, hceq,
+                      hcq, pure_bind, pure_bind]
+                    simpa [hcT, StateT.run'_eq] using ih v c (b || decide (q.r = rSalt))
+                | none =>
+                    rw [randomOracle.run_eq, hcq, randomOracle.run_eq, hceq,
+                      hcq, bind_assoc, bind_assoc]
+                    refine bind_congr fun v => ?_
+                    rw [pure_bind, pure_bind]
+                    have hc'T : (c.cacheQuery q v) qT = none := by
+                      rw [OracleSpec.QueryCache.cacheQuery_of_ne c v (Ne.symm hqqT), hcT]
+                    have hcomm : (c.cacheQuery q v).cacheQuery qT hFull =
+                        (c.cacheQuery qT hFull).cacheQuery q v :=
+                      c.cacheQuery_comm hqqT v hFull
+                    simpa [hc'T, hcomm, StateT.run'_eq] using ih v (c.cacheQuery q v) (b || decide (q.r = rSalt))
+
+private lemma flaggedPrimaryHash_noTarget_proj_eq_roImpl {arity : Nat} {α : Type}
+    (rSalt : VestaFp) (hFull : VestaFp)
+    (oa : OracleComp (unifSpec + PrimaryHashROSpec arity) α)
+    (c : (PrimaryHashROSpec arity).QueryCache) (b : Bool) :
+    (fun z => (z.1, z.2.1)) <$>
+        (simulateQ (flaggedPrimaryHashImpl rSalt none hFull) oa).run (c, b) =
+      (simulateQ (primaryHashROImpl arity) oa).run c := by
+  induction oa using OracleComp.inductionOn generalizing c b with
+  | pure a => simp
+  | query_bind t k ih =>
+      simp only [simulateQ_bind, simulateQ_query, OracleQuery.input_query,
+        OracleQuery.cont_query, id_map, StateT.run_bind, map_bind]
+      cases t with
+      | inl i =>
+          have hl : (flaggedPrimaryHashImpl rSalt none hFull (.inl i)).run (c, b) =
+              (fun u => (u, (c, b))) <$> ($ᵗ unifSpec.Range i) := rfl
+          have hr : (primaryHashROImpl arity (.inl i)).run c =
+              (fun u => (u, c)) <$> ($ᵗ unifSpec.Range i) := primaryHashROImpl_inl_run i c
+          rw [hl, hr, bind_map_left, bind_map_left]
+          exact bind_congr fun u => ih u c b
+      | inr q =>
+          have hl : (flaggedPrimaryHashImpl rSalt none hFull (.inr q)).run (c, b) =
+              (fun (v, c') => (v, (c', b || decide (q.r = rSalt)))) <$>
+                ((PrimaryHashROSpec arity).randomOracle q).run c := rfl
+          have hr : (primaryHashROImpl arity (.inr q)).run c =
+              ((PrimaryHashROSpec arity).randomOracle q).run c := rfl
+          rw [hl, hr, bind_map_left]
+          exact bind_congr fun ⟨v, c'⟩ => ih v c' (b || decide (q.r = rSalt))
+
+private lemma flaggedPrimaryHash_noTarget_bad_iff {arity : Nat} {α : Type}
+    (rSalt : VestaFp) (hFull : VestaFp)
+    (oa : OracleComp (unifSpec + PrimaryHashROSpec arity) α)
+    (c : (PrimaryHashROSpec arity).QueryCache) (b : Bool)
+    (hb : b = true ↔ ∃ q, c q ≠ none ∧ q.r = rSalt)
+    {z : α × (PrimaryHashROSpec arity).QueryCache × Bool}
+    (hz : z ∈ support ((simulateQ (flaggedPrimaryHashImpl rSalt none hFull) oa).run (c, b))) :
+    z.2.2 = true ↔ ∃ q, z.2.1 q ≠ none ∧ q.r = rSalt := by
+  induction oa using OracleComp.inductionOn generalizing c b with
+  | pure a =>
+      simp only [simulateQ_pure, StateT.run_pure, support_pure, Set.mem_singleton_iff] at hz
+      subst hz
+      exact hb
+  | query_bind t k ih =>
+      simp only [simulateQ_bind, simulateQ_query, OracleQuery.input_query,
+        OracleQuery.cont_query, id_map, StateT.run_bind, mem_support_bind_iff] at hz
+      obtain ⟨w, hw, hz⟩ := hz
+      cases t with
+      | inl i =>
+          have hl : (flaggedPrimaryHashImpl rSalt none hFull (.inl i)).run (c, b) =
+              (fun u => (u, (c, b))) <$> ($ᵗ unifSpec.Range i) := rfl
+          rw [hl, support_map] at hw
+          obtain ⟨u, -, rfl⟩ := hw
+          exact ih u c b hb hz
+      | inr q =>
+          have hl : (flaggedPrimaryHashImpl rSalt none hFull (.inr q)).run (c, b) =
+              (fun (v, c') => (v, (c', b || decide (q.r = rSalt)))) <$>
+                ((PrimaryHashROSpec arity).randomOracle q).run c := rfl
+          rw [hl, support_map] at hw
+          obtain ⟨⟨v, c'⟩, hvc, rfl⟩ := hw
+          refine ih v c' (b || decide (q.r = rSalt)) ?_ hz
+          cases hcq : c q with
+          | some v₀ =>
+              rw [randomOracle.run_eq, hcq, support_pure, Set.mem_singleton_iff] at hvc
+              cases hvc
+              simp only [Bool.or_eq_true, decide_eq_true_eq, hb]
+              constructor
+              · rintro (h | h)
+                · exact h
+                · exact ⟨q, by simp [hcq], h⟩
+              · intro h
+                exact Or.inl h
+          | none =>
+              rw [randomOracle.run_eq, hcq, mem_support_bind_iff] at hvc
+              obtain ⟨u, _, hu⟩ := hvc
+              rw [support_pure, Set.mem_singleton_iff] at hu
+              cases hu
+              simp only [Bool.or_eq_true, decide_eq_true_eq, hb]
+              constructor
+              · rintro (⟨k, hk, hkr⟩ | hqr)
+                · refine ⟨k, ?_, hkr⟩
+                  by_cases hkq : k = q
+                  · subst hkq; simp
+                  · simpa [OracleSpec.QueryCache.cacheQuery_of_ne c v hkq] using hk
+                · exact ⟨q, by simp, hqr⟩
+              · rintro ⟨k, hk, hkr⟩
+                by_cases hkq : k = q
+                · exact Or.inr (hkq ▸ hkr)
+                · left
+                  refine ⟨k, ?_, hkr⟩
+                  simpa [OracleSpec.QueryCache.cacheQuery_of_ne c v hkq] using hk
+
+private lemma primaryHashROImpl_toSet_encard_le {arity : Nat} {α : Type}
+    {oa : OracleComp (unifSpec + PrimaryHashROSpec arity) α} {Q : Nat}
+    (hQ : IsROQueryBound oa Q) (c : (PrimaryHashROSpec arity).QueryCache)
+    {z : α × (PrimaryHashROSpec arity).QueryCache}
+    (hz : z ∈ support ((simulateQ (primaryHashROImpl arity) oa).run c)) :
+    z.2.toSet.encard ≤ c.toSet.encard + Q := by
+  have key := hQ.resource_le_add_of_mem_support_run_simulateQ
+    (impl := primaryHashROImpl arity) (fun s => s.toSet.encard) (fun t s w hw => ?_) hz
+  · exact key
+  rcases t with i | q
+  · rw [primaryHashROImpl_inl_run, support_map] at hw
+    obtain ⟨u, -, rfl⟩ := hw
+    simp
+  · change w ∈ support (((PrimaryHashROSpec arity).randomOracle q).run s) at hw
+    rw [randomOracle.run_eq] at hw
+    cases hsq : s q with
+    | some v =>
+        simp only [hsq, support_pure, Set.mem_singleton_iff] at hw
+        cases hw
+        simp
+    | none =>
+        simp only [hsq, mem_support_bind_iff, support_pure, Set.mem_singleton_iff] at hw
+        obtain ⟨u, -, rfl⟩ := hw
+        simpa using OracleSpec.QueryCache.toSet_encard_cacheQuery_le s q u
+
+private lemma primaryHashROImpl_cache_mono {arity : Nat} {α : Type}
+    (oa : OracleComp (unifSpec + PrimaryHashROSpec arity) α)
+    (c : (PrimaryHashROSpec arity).QueryCache)
+    {z : α × (PrimaryHashROSpec arity).QueryCache}
+    (hz : z ∈ support ((simulateQ (primaryHashROImpl arity) oa).run c)) :
+    c ≤ z.2 := by
+  induction oa using OracleComp.inductionOn generalizing c with
+  | pure a =>
+      simp only [simulateQ_pure, StateT.run_pure, support_pure, Set.mem_singleton_iff] at hz
+      subst hz
+      exact le_rfl
+  | query_bind t k ih =>
+      simp only [simulateQ_bind, simulateQ_query, OracleQuery.input_query,
+        OracleQuery.cont_query, id_map, StateT.run_bind, mem_support_bind_iff] at hz
+      obtain ⟨⟨v, c'⟩, hw, hz⟩ := hz
+      refine le_trans ?_ (ih v c' hz)
+      rcases t with i | q
+      · rw [primaryHashROImpl_inl_run, support_map] at hw
+        obtain ⟨u, -, hu⟩ := hw
+        cases hu
+        exact le_rfl
+      · change (v, c') ∈ support (((PrimaryHashROSpec arity).randomOracle q).run c) at hw
+        rw [randomOracle.run_eq] at hw
+        cases hcq : c q with
+        | some u =>
+            simp only [hcq, support_pure, Set.mem_singleton_iff] at hw
+            cases hw
+            exact le_rfl
+        | none =>
+            simp only [hcq, mem_support_bind_iff, support_pure, Set.mem_singleton_iff] at hw
+            obtain ⟨u, -, hu⟩ := hw
+            cases hu
+            exact c.le_cacheQuery hcq
+
+private lemma flaggedPrimaryHash_mono {arity : Nat}
+    (rSalt : VestaFp) (qT? : Option (IVCStateHashInput arity 2 4 VestaFp)) (hFull : VestaFp) :
+    ∀ t s, s.2 = true →
+      ∀ z ∈ support ((flaggedPrimaryHashImpl rSalt qT? hFull t).run s), z.2.2 = true := by
+  rintro (i | q) ⟨c, b⟩ hb z hz
+  · rw [flaggedPrimaryHashImpl_inl_run, support_map] at hz
+    obtain ⟨u, -, rfl⟩ := hz
+    exact hb
+  · rw [flaggedPrimaryHashImpl_inr_run] at hz
+    dsimp only at hz
+    cases qT? with
+    | none =>
+        simp only [support_map] at hz
+        obtain ⟨⟨v, c'⟩, -, rfl⟩ := hz
+        simp [Or.inl hb]
+    | some qT =>
+        dsimp only at hz
+        split_ifs at hz
+        · simp only [support_pure, Set.mem_singleton_iff] at hz
+          subst hz
+          simp [Or.inl hb]
+        · simp only [support_map] at hz
+          obtain ⟨⟨v, c'⟩, -, rfl⟩ := hz
+          simp [Or.inl hb]
+
+private lemma flaggedPrimaryHash_agree_good {arity : Nat}
+    (rSalt : VestaFp) (qT? : Option (IVCStateHashInput arity 2 4 VestaFp))
+    (hqR : ∀ qT ∈ qT?, qT.r = rSalt) (hFull : VestaFp) :
+    ∀ t s, ¬ (s.2 = true) →
+      ∀ q : (unifSpec + PrimaryHashROSpec arity).Range t ×
+            ((PrimaryHashROSpec arity).QueryCache × Bool) → Prop,
+        Pr{let z ← (flaggedPrimaryHashImpl rSalt qT? hFull t).run s}[q z ∧ ¬ (z.2.2 = true)] =
+          Pr{let z ← (flaggedPrimaryHashImpl rSalt none hFull t).run s}[q z ∧ ¬ (z.2.2 = true)] := by
+  rintro (i | inp) ⟨c, b⟩ hb ev
+  · rfl
+  · by_cases hqr : inp.r = rSalt
+    · have hzero₁ :
+          Pr{let z ← (flaggedPrimaryHashImpl rSalt qT? hFull (.inr inp)).run (c, b)}[
+            ev z ∧ ¬ (z.2.2 = true)] = 0 := by
+        refine prEvent_eq_zero_of_forall_mem_support _ _ fun z hz h => h.2 ?_
+        rw [flaggedPrimaryHashImpl_inr_run] at hz
+        dsimp only at hz
+        cases qT? with
+        | none =>
+            simp only [support_map] at hz
+            obtain ⟨⟨v, c'⟩, -, rfl⟩ := hz
+            simp [hqr]
+        | some qT =>
+            dsimp only at hz
+            split_ifs at hz
+            · simp only [support_pure, Set.mem_singleton_iff] at hz
+              subst hz
+              simp [hqr]
+            · simp only [support_map] at hz
+              obtain ⟨⟨v, c'⟩, -, rfl⟩ := hz
+              simp [hqr]
+      have hzero₂ :
+          Pr{let z ← (flaggedPrimaryHashImpl rSalt none hFull (.inr inp)).run (c, b)}[
+            ev z ∧ ¬ (z.2.2 = true)] = 0 := by
+        refine prEvent_eq_zero_of_forall_mem_support _ _ fun z hz h => h.2 ?_
+        rw [flaggedPrimaryHashImpl_inr_run, support_map] at hz
+        obtain ⟨⟨v, c'⟩, -, rfl⟩ := hz
+        simp [hqr]
+      rw [hzero₁, hzero₂]
+    · cases qT? with
+      | none => rfl
+      | some qT =>
+          have hne : ¬ (c inp = none ∧ inp = qT) := by
+            rintro ⟨_, rfl⟩
+            exact hqr (hqR inp rfl)
+          have hl : (flaggedPrimaryHashImpl rSalt (some qT) hFull (.inr inp)).run (c, b) =
+              (flaggedPrimaryHashImpl rSalt none hFull (.inr inp)).run (c, b) := by
+            rw [flaggedPrimaryHashImpl_inr_run, flaggedPrimaryHashImpl_inr_run]
+            simp [hne]
+          rw [hl]
+
 /-- **2-Stage Adaptive Poseidon-ROM Bound on Salted `ivcHashPrimary` Hiding (`≤ (Q₁ + Q₂) / Pasta.q`,
 `D19` Layer B, `G3`, `Finding 11`)**:
 in `PrimaryHashROSpec`, any 2-stage adaptive adversary `(chooseRO, distRO)` making `≤ Q₁` pre-challenge
@@ -1031,7 +3120,320 @@ theorem saltedPrimaryHash_poseidonROM_bound {arity : Nat} {State α : Type}
         distRO hTrunc st).run' cache₁
     discreteETVDist (runGame true) (runGame false) ≤
       ((Q₁ + Q₂ : Nat) : ℝ≥0∞) / (Pasta.q : ℝ≥0∞) := by
-  sorry
+  classical
+  let roImpl := primaryHashROImpl arity
+  let badCache (c : (PrimaryHashROSpec arity).QueryCache) (rSalt : VestaFp) : Prop :=
+    ∃ q, c q ≠ none ∧ q.r = rSalt
+  let qOf (ppDigest : VestaFp) (stepIdx : Nat) (z0 : Vector VestaFp arity)
+      (U2 : CycleRelaxedR1CSInstance 2 4 VestaFp) (zi : Vector VestaFp arity) (rSalt : VestaFp) :
+      IVCStateHashInput arity 2 4 VestaFp :=
+    { ppDigest := ppDigest, i := VestaFp.ofNat stepIdx,
+      z0 := z0, zi := zi, U := U2, r := rSalt }
+  let augGame (useReal : Bool) : ProbComp (α × Bool) := do
+    let (((ppDigest, stepIdx, z0, U2), zReal, zSim, st), cache₁) ←
+      (simulateQ roImpl chooseRO).run ∅
+    let rSalt ← $ᵗ VestaFp
+    let qT := qOf ppDigest stepIdx z0 U2 (if useReal then zReal else zSim) rSalt
+    if decide (badCache cache₁ rSalt) then
+      let out ← (simulateQ roImpl do
+        let hFull ← liftM ((PrimaryHashROSpec arity).query qT)
+        let hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+        distRO hTrunc st).run' cache₁
+      pure (out, true)
+    else
+      let hFull ← $ᵗ VestaFp
+      let hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+      let (out, (_, bad')) ←
+        (simulateQ (flaggedPrimaryHashImpl rSalt (some qT) hFull) (distRO hTrunc st)).run
+          (cache₁, false)
+      pure (out, bad')
+  have hStage2_miss : ∀ (qT : IVCStateHashInput arity 2 4 VestaFp)
+      (st : State) (c : (PrimaryHashROSpec arity).QueryCache),
+      c qT = none →
+      (simulateQ roImpl do
+        let hFull ← liftM ((PrimaryHashROSpec arity).query qT)
+        let hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+        distRO hTrunc st).run' c =
+      (do
+        let hFull ← $ᵗ VestaFp
+        let hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+        (simulateQ roImpl (distRO hTrunc st)).run' (c.cacheQuery qT hFull)) := by
+    intro qT st c hcq
+    rw [simulateQ_bind]
+    have hq : simulateQ roImpl (liftM ((PrimaryHashROSpec arity).query qT)) =
+        (PrimaryHashROSpec arity).randomOracle qT := by
+      exact QueryImpl.simulateQ_add_liftM_query_right _ _ qT
+    rw [hq, StateT.run'_eq, StateT.run_bind, randomOracle.run_eq, hcq,
+      map_bind, bind_assoc]
+    refine bind_congr fun hFull => ?_
+    simp [StateT.run'_eq]
+  have hMarg : ∀ useReal : Bool,
+      Prod.fst <$> augGame useReal =
+        (do
+          let (((ppDigest, stepIdx, z0, U2), zReal, zSim, st), cache₁) ←
+            (simulateQ roImpl chooseRO).run ∅
+          let rSalt ← $ᵗ VestaFp
+          let zTarget := if useReal then zReal else zSim
+          (simulateQ roImpl do
+            let hFull ← liftM ((PrimaryHashROSpec arity).query
+              (qOf ppDigest stepIdx z0 U2 zTarget rSalt))
+            let hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+            distRO hTrunc st).run' cache₁) := by
+    intro useReal
+    dsimp only [augGame]
+    rw [map_bind]
+    refine bind_congr fun ⟨⟨⟨ppDigest, stepIdx, z0, U2⟩, zReal, zSim, st⟩, cache₁⟩ => ?_
+    rw [map_bind]
+    refine bind_congr fun rSalt => ?_
+    by_cases hbad : badCache cache₁ rSalt
+    · simp [hbad]
+    · simp only [decide_eq_false hbad, Bool.false_eq_true, ↓reduceIte, map_bind]
+      have hcq : cache₁ (qOf ppDigest stepIdx z0 U2 (if useReal then zReal else zSim) rSalt) =
+          none := by
+        cases h : cache₁ (qOf ppDigest stepIdx z0 U2 (if useReal then zReal else zSim) rSalt) with
+        | none => rfl
+        | some v => exact absurd ⟨_, Option.ne_none_iff_exists'.mpr ⟨v, h⟩, rfl⟩ hbad
+      rw [hStage2_miss _ _ _ hcq]
+      refine bind_congr fun hFull => ?_
+      have hfst := flaggedPrimaryHash_fst_eq_roImpl rSalt
+        (qOf ppDigest stepIdx z0 U2 (if useReal then zReal else zSim) rSalt) hFull
+        (distRO (VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)) st) cache₁ false
+      simpa [hcq] using hfst
+  have hAgree : ∀ p : α × Bool → Prop,
+      Pr{let x ← augGame true}[p x ∧ ¬ (x.2 = true)] =
+        Pr{let y ← augGame false}[p y ∧ ¬ (y.2 = true)] := by
+    intro p
+    dsimp only [augGame]
+    simp only [prEvent_norm]
+    refine prEvent_bind_congr_prop _ _ _ fun res₁ => ?_
+    rcases res₁ with ⟨⟨⟨ppDigest, stepIdx, z0, U2⟩, zReal, zSim, st⟩, cache₁⟩
+    refine prEvent_bind_congr_prop _ _ _ fun rSalt => ?_
+    by_cases hbad : badCache cache₁ rSalt
+    · simp [hbad]
+    · simp only [decide_eq_false hbad, Bool.false_eq_true, ↓reduceIte, prEvent_norm]
+      refine prEvent_bind_congr_prop _ _ _ fun hFull => ?_
+      set hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+      set qR := qOf ppDigest stepIdx z0 U2 zReal rSalt
+      set qS := qOf ppDigest stepIdx z0 U2 zSim rSalt
+      have h1 := OracleComp.ProgramLogic.Relational.prEvent_simulateQ_run_and_not_bad_eq
+        (flaggedPrimaryHashImpl rSalt (some qR) hFull)
+        (flaggedPrimaryHashImpl rSalt none hFull)
+        (fun s => s.2 = true)
+        (flaggedPrimaryHash_agree_good rSalt (some qR) (fun _ h => Option.some.inj h ▸ rfl) hFull)
+        (flaggedPrimaryHash_mono rSalt (some qR) hFull)
+        (flaggedPrimaryHash_mono rSalt none hFull)
+        (distRO hTrunc st) (cache₁, false) (fun z => p (z.1, z.2.2))
+      have h2 := OracleComp.ProgramLogic.Relational.prEvent_simulateQ_run_and_not_bad_eq
+        (flaggedPrimaryHashImpl rSalt (some qS) hFull)
+        (flaggedPrimaryHashImpl rSalt none hFull)
+        (fun s => s.2 = true)
+        (flaggedPrimaryHash_agree_good rSalt (some qS) (fun _ h => Option.some.inj h ▸ rfl) hFull)
+        (flaggedPrimaryHash_mono rSalt (some qS) hFull)
+        (flaggedPrimaryHash_mono rSalt none hFull)
+        (distRO hTrunc st) (cache₁, false) (fun z => p (z.1, z.2.2))
+      simpa [prEvent_norm] using h1.trans h2.symm
+  have hBadEq :
+      Pr{let y ← augGame false}[y.2 = true] ≤
+        Pr{let x ← augGame true}[x.2 = true] := by
+    refine le_of_eq ?_
+    dsimp only [augGame]
+    simp only [prEvent_norm]
+    refine prEvent_bind_congr_prop _ _ _ fun res₁ => ?_
+    rcases res₁ with ⟨⟨⟨ppDigest, stepIdx, z0, U2⟩, zReal, zSim, st⟩, cache₁⟩
+    refine prEvent_bind_congr_prop _ _ _ fun rSalt => ?_
+    by_cases hbad : badCache cache₁ rSalt
+    · simp only [decide_eq_true hbad, ↓reduceIte, prEvent_norm]
+      rw [OracleComp.prEvent_true_eq_one, OracleComp.prEvent_true_eq_one]
+    · simp only [decide_eq_false hbad, Bool.false_eq_true, ↓reduceIte, prEvent_norm]
+      refine prEvent_bind_congr_prop _ _ _ fun hFull => ?_
+      set hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+      set qR := qOf ppDigest stepIdx z0 U2 zReal rSalt
+      set qS := qOf ppDigest stepIdx z0 U2 zSim rSalt
+      have h1 := OracleComp.ProgramLogic.Relational.prEvent_simulateQ_run_bad_eq
+        (flaggedPrimaryHashImpl rSalt (some qS) hFull)
+        (flaggedPrimaryHashImpl rSalt none hFull)
+        (fun s => s.2 = true)
+        (flaggedPrimaryHash_agree_good rSalt (some qS) (fun _ h => Option.some.inj h ▸ rfl) hFull)
+        (flaggedPrimaryHash_mono rSalt (some qS) hFull)
+        (flaggedPrimaryHash_mono rSalt none hFull)
+        (distRO hTrunc st) (cache₁, false)
+      have h2 := OracleComp.ProgramLogic.Relational.prEvent_simulateQ_run_bad_eq
+        (flaggedPrimaryHashImpl rSalt (some qR) hFull)
+        (flaggedPrimaryHashImpl rSalt none hFull)
+        (fun s => s.2 = true)
+        (flaggedPrimaryHash_agree_good rSalt (some qR) (fun _ h => Option.some.inj h ▸ rfl) hFull)
+        (flaggedPrimaryHash_mono rSalt (some qR) hFull)
+        (flaggedPrimaryHash_mono rSalt none hFull)
+        (distRO hTrunc st) (cache₁, false)
+      simpa [prEvent_norm] using h1.trans h2.symm
+  have hTV : discreteETVDist
+      (do
+        let (((ppDigest, stepIdx, z0, U2), zReal, zSim, st), cache₁) ←
+          (simulateQ roImpl chooseRO).run ∅
+        let rSalt ← $ᵗ VestaFp
+        let zTarget := if true then zReal else zSim
+        (simulateQ roImpl do
+          let hFull ← liftM ((PrimaryHashROSpec arity).query
+            (qOf ppDigest stepIdx z0 U2 zTarget rSalt))
+          let hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+          distRO hTrunc st).run' cache₁)
+      (do
+        let (((ppDigest, stepIdx, z0, U2), zReal, zSim, st), cache₁) ←
+          (simulateQ roImpl chooseRO).run ∅
+        let rSalt ← $ᵗ VestaFp
+        let zTarget := if false then zReal else zSim
+        (simulateQ roImpl do
+          let hFull ← liftM ((PrimaryHashROSpec arity).query
+            (qOf ppDigest stepIdx z0 U2 zTarget rSalt))
+          let hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+          distRO hTrunc st).run' cache₁) ≤
+      Pr{let x ← augGame true}[x.2 = true] := by
+    rw [← hMarg true, ← hMarg false]
+    let _ : MeasurableSpace α := ⊤
+    exact measureETVDist_map_le_prEvent_of_agree (augGame true) (augGame false) Prod.fst
+      (fun x => x.2 = true) hAgree hBadEq
+  have hBadEnd :
+      Pr{let x ← augGame true}[x.2 = true] =
+        Pr{let (((_, _, _, _), _, _, st), cache₁) ← (simulateQ roImpl chooseRO).run ∅
+           let hFull ← $ᵗ VestaFp
+           let (_, cache₂) ← (simulateQ roImpl
+             (distRO (VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)) st)).run cache₁
+           let rSalt ← $ᵗ VestaFp}[badCache cache₂ rSalt] := by
+    have h1 :
+        Pr{let x ← augGame true}[x.2 = true] =
+          Pr{let (((_, _, _, _), _, _, st), cache₁) ← (simulateQ roImpl chooseRO).run ∅
+             let rSalt ← $ᵗ VestaFp
+             let hFull ← $ᵗ VestaFp
+             let (_, cache₂) ← (simulateQ roImpl
+               (distRO (VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)) st)).run cache₁}[
+            badCache cache₂ rSalt] := by
+      dsimp only [augGame]
+      simp only [prEvent_norm]
+      refine prEvent_bind_congr_prop _ _ _ fun res₁ => ?_
+      rcases res₁ with ⟨⟨⟨ppDigest, stepIdx, z0, U2⟩, zReal, zSim, st⟩, cache₁⟩
+      refine prEvent_bind_congr_prop _ _ _ fun rSalt => ?_
+      by_cases hbad : badCache cache₁ rSalt
+      · simp only [decide_eq_true hbad, ↓reduceIte, prEvent_norm]
+        have hLHS : Pr{let _ ← (simulateQ roImpl do
+            let hFull ← liftM ((PrimaryHashROSpec arity).query
+              (qOf ppDigest stepIdx z0 U2 zReal rSalt))
+            let hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+            distRO hTrunc st).run' cache₁}[True] = 1 :=
+          OracleComp.prEvent_true_eq_one _
+        have hRHS :
+            Pr{let hFull ← $ᵗ VestaFp
+               let (_, cache₂) ← (simulateQ roImpl
+                 (distRO (VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)) st)).run cache₁}[
+              badCache cache₂ rSalt] = 1 := by
+          refine le_antisymm (prEvent_le_one _) ?_
+          rw [← OracleComp.prEvent_true_eq_one ($ᵗ VestaFp >>= fun hFull =>
+            (simulateQ roImpl (distRO (VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)) st)).run cache₁)]
+          simp only [prEvent_norm]
+          refine prEvent_bind_mono_prop _ _ _ fun hFull => ?_
+          refine prEvent_mono_of_support _ _ _ fun z hz _ => ?_
+          have hle := primaryHashROImpl_cache_mono _ cache₁ hz
+          rcases hbad with ⟨q, hq, hqr⟩
+          cases hcq : cache₁ q with
+          | none => exact absurd hcq hq
+          | some v =>
+              have hq2 : z.2 q = some v := hle hcq
+              exact ⟨q, Option.ne_none_iff_exists'.mpr ⟨v, hq2⟩, hqr⟩
+        simpa [prEvent_norm] using hLHS.trans hRHS.symm
+      · simp only [decide_eq_false hbad, Bool.false_eq_true, ↓reduceIte, prEvent_norm]
+        refine prEvent_bind_congr_prop _ _ _ fun hFull => ?_
+        set hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+        set qR := qOf ppDigest stepIdx z0 U2 zReal rSalt
+        have hRel := OracleComp.ProgramLogic.Relational.prEvent_simulateQ_run_bad_eq
+          (flaggedPrimaryHashImpl rSalt (some qR) hFull)
+          (flaggedPrimaryHashImpl rSalt none hFull)
+          (fun s => s.2 = true)
+          (flaggedPrimaryHash_agree_good rSalt (some qR) (fun _ h => Option.some.inj h ▸ rfl) hFull)
+          (flaggedPrimaryHash_mono rSalt (some qR) hFull)
+          (flaggedPrimaryHash_mono rSalt none hFull)
+          (distRO hTrunc st) (cache₁, false)
+        have hIff : ∀ z ∈ support ((simulateQ (flaggedPrimaryHashImpl rSalt none hFull)
+            (distRO hTrunc st)).run (cache₁, false)),
+            z.2.2 = true ↔ badCache z.2.1 rSalt := fun z hz =>
+          flaggedPrimaryHash_noTarget_bad_iff rSalt hFull (distRO hTrunc st) cache₁ false
+            (by simp [badCache, hbad]) hz
+        have hEqBad :
+            Pr{let z ← (simulateQ (flaggedPrimaryHashImpl rSalt none hFull)
+                (distRO hTrunc st)).run (cache₁, false)}[z.2.2 = true] =
+              Pr{let z ← (simulateQ (flaggedPrimaryHashImpl rSalt none hFull)
+                  (distRO hTrunc st)).run (cache₁, false)}[badCache z.2.1 rSalt] :=
+          prEvent_congr_of_support _ _ _ hIff
+        have hProj :
+            Pr{let z ← (simulateQ (flaggedPrimaryHashImpl rSalt none hFull)
+                (distRO hTrunc st)).run (cache₁, false)}[badCache z.2.1 rSalt] =
+              Pr{let z ← (simulateQ roImpl (distRO hTrunc st)).run cache₁}[badCache z.2 rSalt] := by
+          rw [← flaggedPrimaryHash_noTarget_proj_eq_roImpl rSalt hFull (distRO hTrunc st) cache₁ false]
+          simp only [prEvent_norm]
+        simpa [prEvent_norm] using (hRel.trans hEqBad).trans hProj
+    rw [h1]
+    have hSwap1 :
+        (do
+          let (((_, _, _, _), _, _, st), cache₁) ← (simulateQ roImpl chooseRO).run ∅
+          let rSalt ← $ᵗ VestaFp
+          let hFull ← $ᵗ VestaFp
+          let (_, cache₂) ← (simulateQ roImpl
+            (distRO (VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)) st)).run cache₁
+          pure (badCache cache₂ rSalt)) =ᵈ
+        (do
+          let (((_, _, _, _), _, _, st), cache₁) ← (simulateQ roImpl chooseRO).run ∅
+          let hFull ← $ᵗ VestaFp
+          let (_, cache₂) ← (simulateQ roImpl
+            (distRO (VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)) st)).run cache₁
+          let rSalt ← $ᵗ VestaFp
+          pure (badCache cache₂ rSalt)) := by
+      refine EvalDistEq.bind_right _ fun ⟨⟨⟨_, _, _, _⟩, _, _, st⟩, cache₁⟩ => ?_
+      refine (OracleComp.EvalDistEq.bind_bind_swap ($ᵗ VestaFp) ($ᵗ VestaFp) _).trans ?_
+      refine EvalDistEq.bind_right _ fun hFull => ?_
+      exact OracleComp.EvalDistEq.bind_bind_swap ($ᵗ VestaFp) _ _
+    rw [prEvent_def, prEvent_def]
+    exact congrArg (· {True}) hSwap1.evalDist_eq
+  refine hTV.trans (hBadEnd.le.trans ?_)
+  simp only [prEvent_norm]
+  refine prEvent_bind_le_of_support_prop _ _ _ fun res₁ hsupp₁ => ?_
+  rcases res₁ with ⟨⟨⟨_, _, _, _⟩, _, _, st⟩, cache₁⟩
+  have hCard₁ : cache₁.toSet.encard ≤ (Q₁ : ℕ∞) := by
+    have h := primaryHashROImpl_toSet_encard_le hQ₁ ∅ hsupp₁
+    rwa [OracleSpec.QueryCache.toSet_empty, Set.encard_empty, zero_add] at h
+  refine prEvent_bind_le_of_support_prop _ _ _ fun hFull _ => ?_
+  set hTrunc := VestaFp.ofNat (hFull.toNat % 2 ^ novaHashBits)
+  refine prEvent_bind_le_of_support_prop _ _ _ fun res₂ hsupp₂ => ?_
+  rcases res₂ with ⟨_, cache₂⟩
+  have hCard₂ : cache₂.toSet.encard ≤ ((Q₁ + Q₂ : Nat) : ℕ∞) := by
+    have h := primaryHashROImpl_toSet_encard_le (hQ₂ hTrunc st) cache₁ hsupp₂
+    rw [Nat.cast_add]
+    exact h.trans (add_le_add hCard₁ le_rfl)
+  let domSet : Set (IVCStateHashInput arity 2 4 VestaFp) := { q | (cache₂ q).isSome }
+  have hDomCard : domSet.encard ≤ ((Q₁ + Q₂ : Nat) : ℕ∞) :=
+    (OracleSpec.QueryCache.encard_le_toSet_encard domSet fun _ hq => hq).trans hCard₂
+  have hDomFin : domSet.Finite := Set.finite_of_encard_le_coe hDomCard
+  let rFin : Finset VestaFp := hDomFin.toFinset.image (·.r)
+  have hrFinCard : rFin.card ≤ Q₁ + Q₂ := by
+    refine le_trans Finset.card_image_le ?_
+    have hcoe : (hDomFin.toFinset.card : ℕ∞) ≤ ((Q₁ + Q₂ : Nat) : ℕ∞) := by
+      rwa [← hDomFin.encard_eq_coe_toFinset_card]
+    exact_mod_cast hcoe
+  have hLeMem : Pr{let rSalt ← $ᵗ VestaFp}[badCache cache₂ rSalt] ≤
+      Pr{let rSalt ← $ᵗ VestaFp}[∃ r ∈ rFin, r = rSalt] := by
+    refine prEvent_mono _ _ _ fun rSalt ⟨q, hq, hqr⟩ => ?_
+    refine ⟨q.r, Finset.mem_image.mpr ⟨q, hDomFin.mem_toFinset.mpr ?_, rfl⟩, hqr⟩
+    exact Option.isSome_iff_ne_none.mpr hq
+  refine hLeMem.trans ?_
+  refine (prEvent_exists_finset_le rFin ($ᵗ VestaFp) _).trans ?_
+  calc ∑ r ∈ rFin, Pr{let rSalt ← $ᵗ VestaFp}[r = rSalt]
+      = ∑ _r ∈ rFin, ((1 : ℝ≥0∞) / (Pasta.q : ℝ≥0∞)) := by
+          refine Finset.sum_congr rfl fun r _ => ?_
+          have hEq : Pr{let rSalt ← $ᵗ VestaFp}[r = rSalt] =
+              Pr{let rSalt ← $ᵗ VestaFp}[rSalt = r] := by
+            simp_rw [eq_comm]
+          rw [hEq, SampleableType.prEvent_uniformSample_eq_singleton r, card_vestaFp, one_div]
+    _ = (rFin.card : ℝ≥0∞) / (Pasta.q : ℝ≥0∞) := by
+          rw [Finset.sum_const, nsmul_eq_mul, mul_one_div]
+    _ ≤ ((Q₁ + Q₂ : Nat) : ℝ≥0∞) / (Pasta.q : ℝ≥0∞) :=
+          ENNReal.div_le_div_right (by exact_mod_cast hrFinCard) _
 
 /-- **Explicit Black-Box Salted-Hash Reduction `layerBHashReduction` (`G3`, `Finding 11`, `D19` Layer B)**:
 for each intermediate cycle `t : Fin extraSteps` (`0 ≤ t.val < extraSteps`), converts any 2-stage
@@ -1106,6 +3508,391 @@ def layerBHashReduction {arity : Nat} {UserH State : Type}
         let (prf, progCache) ← simCompressedLayerA pp (extraSteps + 1) (traj 0) zF
           rU1F rU2F lu2F ri1F ri2F cache₁
         (simulateQ roImpl (adv₂ prf st)).run' progCache
+
+private lemma discreteETVDist_triangle {m : Type → Type _} [EvalDistSemantics m] {α : Type}
+    (mx my mz : m α) :
+    discreteETVDist mx mz ≤ discreteETVDist mx my + discreteETVDist my mz := by
+  let _ : MeasurableSpace α := ⊤
+  exact measureETVDist_triangle mx my mz
+
+private lemma discreteETVDist_eq_zero_of_evalDistEq {ι : Type} {spec : OracleSpec ι}
+    [spec.AnswerMeasure] {α : Type} {mx my : OracleComp spec α} (h : mx =ᵈ my) :
+    discreteETVDist mx my = 0 := by
+  let _ : MeasurableSpace α := ⊤
+  exact (measureETVDist_eq_zero_iff mx my).2 h.evalDist_eq
+
+private lemma discreteETVDist_congr_evalDistEq {ι : Type} {spec : OracleSpec ι}
+    [spec.AnswerMeasure] {α : Type} {mx mx' my my' : OracleComp spec α}
+    (hx : mx =ᵈ mx') (hy : my =ᵈ my') :
+    discreteETVDist mx my = discreteETVDist mx' my' := by
+  let _ : MeasurableSpace α := ⊤
+  dsimp only [discreteETVDist, measureETVDist]
+  rw [hx.evalDist_eq, hy.evalDist_eq]
+
+private lemma discreteETVDist_map_le {m : Type → Type _} [Monad m] [LawfulMonad m]
+    [EvalDistSemantics m] [LawfulEvalDistSemantics m] {α β : Type}
+    (mx my : m α) (f : α → β) :
+    discreteETVDist (f <$> mx) (f <$> my) ≤ discreteETVDist mx my := by
+  let _ : MeasurableSpace α := ⊤
+  let _ : MeasurableSpace β := ⊤
+  exact measureETVDist_map_le mx my f .of_discrete
+
+private lemma novaROImpl_liftM_run {α : Type} (m : ProbComp α) (c : NovaROSpec.QueryCache) :
+    (simulateQ
+      ((QueryImpl.ofLift unifSpec (StateT NovaROSpec.QueryCache ProbComp)) +
+        NovaROSpec.randomOracle)
+      (liftM m : OracleComp (unifSpec + NovaROSpec) α)).run c =
+      (fun x => (x, c)) <$> m := by
+  induction m using OracleComp.inductionOn with
+  | pure a => simp
+  | query_bind i k ih =>
+      rw [liftM_bind, simulateQ_bind, StateT.run_bind]
+      have hq :
+          ((simulateQ
+            ((QueryImpl.ofLift unifSpec (StateT NovaROSpec.QueryCache ProbComp)) +
+              NovaROSpec.randomOracle)
+            (liftM (liftM (OracleSpec.query i) : ProbComp (unifSpec.Range i)) :
+              OracleComp (unifSpec + NovaROSpec) (unifSpec.Range i))).run c) =
+            (fun u => (u, c)) <$> (liftM (OracleSpec.query i) : ProbComp (unifSpec.Range i)) := by
+        simp [QueryImpl.ofLift]
+      rw [hq, bind_map_left]
+      exact bind_congr fun u => ih u
+
+private lemma novaROImpl_run'_map {α β : Type}
+    (impl : QueryImpl (unifSpec + NovaROSpec) (StateT NovaROSpec.QueryCache ProbComp))
+    (f : α → β) (oa : OracleComp (unifSpec + NovaROSpec) α) (c : NovaROSpec.QueryCache) :
+    f <$> (simulateQ impl oa).run' c = (simulateQ impl (f <$> oa)).run' c := by
+  simp only [map_eq_bind_pure_comp, StateT.run'_eq, simulateQ_bind, StateT.run_bind, bind_assoc]
+  rfl
+
+private def dummyRecSnark (arity : Nat) : RecursiveSNARK arity where
+  rU1 := Pallas.RelaxedR1CSInstance.default 2
+  rW1 := { rW := 0, rE := 0, W := #[], E := #[] }
+  rU2 := Vesta.RelaxedR1CSInstance.default 2
+  rW2 := { rW := 0, rE := 0, W := #[], E := #[] }
+  l_u2 := Vesta.R1CSInstance.ofCycleInstance (defaultCycleR1CSInstance 2 4)
+  l_w2 := { rW := 0, W := #[] }
+  z0 := Vector.replicate arity VestaFp.zero
+  zi := Vector.replicate arity VestaFp.zero
+  i := 0
+  ri1 := VestaFp.zero
+  ri2 := PallasFp.zero
+
+private lemma dummyRecSnark_verify_ne_ok {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (out : Vector VestaFp arity) :
+    RecursiveSNARK.verify pp (dummyRecSnark arity) (dummyRecSnark arity).i
+      (dummyRecSnark arity).z0 ≠ .ok out := by
+  intro h
+  obtain ⟨hvp, _⟩ := (RecursiveSNARK.verify_eq_ok_iff ..).mp h
+  exact Nat.lt_irrefl 0 hvp.step_pos
+
+private lemma uniform_replace_rNext1 :
+    (do let b ← BlindingSchedule.uniform; let r ← $ᵗ VestaFp; pure { b with rNext1 := r }) =ᵈ
+      BlindingSchedule.uniform := by
+  dsimp only [BlindingSchedule.uniform]
+  simp only [bind_assoc, pure_bind]
+  refine EvalDistEq.bind_right _ fun _ => EvalDistEq.bind_right _ fun _ =>
+    EvalDistEq.bind_right _ fun _ => EvalDistEq.bind_right _ fun _ => ?_
+  refine (EvalDistEq.bind_right _ fun _ =>
+    OracleComp.EvalDistEq.bind_bind_swap ($ᵗ PallasFp) ($ᵗ VestaFp) _).trans ?_
+  exact EvalDistEq.bind_const ($ᵗ VestaFp) _
+
+private lemma vector_set_push_eq {α : Type} {n : Nat} (v : Vector α n) (b x : α) :
+    (v.push b).set n x = v.push x := by
+  ext j hj
+  by_cases h : j = n
+  · subst h; simp
+  · rw [Vector.getElem_set_ne _ _ (Ne.symm h), Vector.getElem_push_lt (by omega),
+      Vector.getElem_push_lt (by omega)]
+
+private lemma vector_set_push_lt {α : Type} {n : Nat} (v : Vector α n) (b x : α)
+    {i : Nat} (hi : i < n) :
+    (v.push b).set i x = (v.set i x).push b := by
+  ext j hj
+  by_cases hjn : j = n
+  · subst hjn
+    rw [Vector.getElem_set_ne _ _ (by omega : i ≠ j), Vector.getElem_push_eq, Vector.getElem_push_eq]
+  · by_cases hji : j = i
+    · subst hji; simp [Vector.getElem_push_lt hi]
+    · rw [Vector.getElem_set_ne _ _ (by omega : i ≠ j), Vector.getElem_push_lt (by omega : j < n),
+        Vector.getElem_push_lt (by omega : j < n), Vector.getElem_set_ne _ _ (by omega : i ≠ j)]
+
+private lemma uniformVec_replace_rNext1 : ∀ (n i : Nat) (_hi : i < n),
+    (do let bs ← BlindingSchedule.uniformVec n; let r ← $ᵗ VestaFp
+        pure (bs.set i { bs[i] with rNext1 := r })) =ᵈ
+      BlindingSchedule.uniformVec n
+  | 0, _, hi => absurd hi (Nat.not_lt_zero _)
+  | n + 1, i, hi => by
+      simp only [BlindingSchedule.uniformVec, bind_assoc, pure_bind]
+      by_cases hin : i = n
+      · subst hin
+        refine EvalDistEq.bind_right _ fun p => ?_
+        have hLHS :
+            (do
+              let x ← BlindingSchedule.uniform
+              let r ← $ᵗ VestaFp
+              pure ((p.push x).set i { (p.push x)[i] with rNext1 := r })) =
+            (do
+              let x ← BlindingSchedule.uniform
+              let r ← $ᵗ VestaFp
+              pure (p.push { x with rNext1 := r })) := by
+          refine bind_congr fun x => bind_congr fun r => congrArg pure ?_
+          rw [vector_set_push_eq]
+          congr 1
+          rw [Vector.getElem_push_eq]
+        rw [hLHS]
+        exact EvalDistEq.bind_left uniform_replace_rNext1 (fun b => pure (p.push b))
+      · have hil : i < n := Nat.lt_of_le_of_ne (Nat.lt_succ_iff.mp hi) hin
+        have hLHS :
+            (do
+              let p ← BlindingSchedule.uniformVec n
+              let x ← BlindingSchedule.uniform
+              let r ← $ᵗ VestaFp
+              pure ((p.push x).set i { (p.push x)[i] with rNext1 := r })) =
+            (do
+              let p ← BlindingSchedule.uniformVec n
+              let x ← BlindingSchedule.uniform
+              let r ← $ᵗ VestaFp
+              pure ((p.set i { p[i] with rNext1 := r }).push x)) := by
+          refine bind_congr fun p => bind_congr fun x => bind_congr fun r => congrArg pure ?_
+          rw [vector_set_push_lt _ _ _ hil]
+          congr 1
+          rw [Vector.getElem_push_lt hil]
+        rw [hLHS]
+        refine (EvalDistEq.bind_right _ fun (p : Vector BlindingSchedule n) =>
+          OracleComp.EvalDistEq.bind_bind_swap BlindingSchedule.uniform ($ᵗ VestaFp)
+            (fun b r => pure ((p.set i { p[i] with rNext1 := r }).push b))).trans ?_
+        have hFactor :
+            (do
+              let p ← BlindingSchedule.uniformVec n
+              let r ← $ᵗ VestaFp
+              let b ← BlindingSchedule.uniform
+              pure ((p.set i { p[i] with rNext1 := r }).push b)) =
+            (do
+              let p' ← (do
+                let p ← BlindingSchedule.uniformVec n
+                let r ← $ᵗ VestaFp
+                pure (p.set i { p[i] with rNext1 := r }))
+              let b ← BlindingSchedule.uniform
+              pure (p'.push b)) := by
+          simp only [bind_assoc, pure_bind]
+        rw [hFactor]
+        exact EvalDistEq.bind_left (uniformVec_replace_rNext1 n i hil) _
+
+private lemma list_foldl_congr_mem {α β : Type} (l : List α) (f g : β → α → β) (init : β)
+    (h : ∀ x ∈ l, ∀ a, f a x = g a x) : l.foldl f init = l.foldl g init := by
+  induction l generalizing init with
+  | nil => rfl
+  | cons x xs ih =>
+      simp only [List.foldl_cons]
+      rw [h x (by simp) init]
+      exact ih _ fun y hy a => h y (by simp [hy]) a
+
+private def hybridState {arity : Nat} (traj : Nat → Vector VestaFp arity) (k stepIdx : Nat) :
+    Vector VestaFp arity :=
+  if stepIdx ≤ k then traj 0 else traj stepIdx
+
+private lemma simIVCHeaderWithStates_congr {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (extraSteps : Nat) (z0 : Vector VestaFp arity)
+    (st₁ st₂ : Nat → Vector VestaFp arity)
+    (h : ∀ idx < extraSteps + 1, st₁ (idx + 1) = st₂ (idx + 1)) :
+    simIVCHeaderWithStates pp extraSteps z0 st₁ =
+      simIVCHeaderWithStates pp extraSteps z0 st₂ := by
+  dsimp only [simIVCHeaderWithStates]
+  refine bind_congr fun blinds => bind_congr fun rTnifsU2 => ?_
+  have hFold :
+      (List.range (extraSteps + 1)).foldl
+        (fun (rU1, rU2, l_u2, _, _, _) idx =>
+          let b := blinds.toArray.getD idx {}
+          let (rU1_in, rU2_cur, secFwd) := prepareSimIVCStep pp rU1 rU2 l_u2 idx b
+          let zNext := st₁ (idx + 1)
+          let h1Out := ivcHashPrimary pp.digest.primary (idx + 1) z0 zNext
+            rU2_cur.toCycleInstance b.rNext1
+          finishSimIVCStep pp rU1_in rU2_cur secFwd idx b zNext h1Out)
+        (Pallas.RelaxedR1CSInstance.default 2, Vesta.RelaxedR1CSInstance.default 2,
+          Vesta.R1CSInstance.ofCycleInstance (defaultCycleR1CSInstance 2 4),
+          z0, VestaFp.zero, PallasFp.zero) =
+      (List.range (extraSteps + 1)).foldl
+        (fun (rU1, rU2, l_u2, _, _, _) idx =>
+          let b := blinds.toArray.getD idx {}
+          let (rU1_in, rU2_cur, secFwd) := prepareSimIVCStep pp rU1 rU2 l_u2 idx b
+          let zNext := st₂ (idx + 1)
+          let h1Out := ivcHashPrimary pp.digest.primary (idx + 1) z0 zNext
+            rU2_cur.toCycleInstance b.rNext1
+          finishSimIVCStep pp rU1_in rU2_cur secFwd idx b zNext h1Out)
+        (Pallas.RelaxedR1CSInstance.default 2, Vesta.RelaxedR1CSInstance.default 2,
+          Vesta.R1CSInstance.ofCycleInstance (defaultCycleR1CSInstance 2 4),
+          z0, VestaFp.zero, PallasFp.zero) := by
+    refine list_foldl_congr_mem _ _ _ _ fun idx hidx a => ?_
+    rw [List.mem_range] at hidx
+    dsimp only
+    rw [h idx hidx]
+  rw [hFold]
+
+private lemma list_range_split (n k : Nat) (hk : k < n) :
+    List.range n = List.range k ++ [k] ++ (List.range (n - 1 - k)).map (fun o => k + 1 + o) := by
+  have h1 : n = (k + 1) + (n - 1 - k) := by omega
+  conv_lhs => rw [h1, List.range_add, List.range_succ]
+
+private lemma vector_set_toArray_getD {α : Type} {n : Nat} (v : Vector α n)
+    {i j : Nat} (hi : i < n) (x d : α) :
+    (v.set i x).toArray.getD j d = if j = i then x else v.toArray.getD j d := by
+  by_cases hj : j < n
+  · have h1 : (v.set i x).toArray.getD j d = (v.set i x)[j] := by
+      simp only [Array.getD, Vector.size_toArray, hj, dite_true]
+      rfl
+    have h2 : v.toArray.getD j d = v[j] := by simp [Array.getD, hj]
+    rw [h1, h2]
+    by_cases hji : j = i
+    · subst hji; simp
+    · simp [hji, Vector.getElem_set_ne _ _ (Ne.symm hji)]
+  · have hne : j ≠ i := by omega
+    simp [Array.getD, hj, hne]
+
+private lemma finishSimIVCStep_fst3_congr {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH)
+    (rU1_in : Pallas.RelaxedR1CSInstance) (rU2_cur : Vesta.RelaxedR1CSInstance)
+    (secFwd : VestaFp) (idx : Nat) (b₁ b₂ : BlindingSchedule)
+    (zNext₁ zNext₂ : Vector VestaFp arity) (h1Out : VestaFp)
+    (hbW1 : b₁.rW1 = b₂.rW1) (hbT1 : b₁.rT1 = b₂.rT1)
+    (hbW2 : b₁.rW2 = b₂.rW2) (hbN2 : b₁.rNext2 = b₂.rNext2) :
+    let a₁ := finishSimIVCStep pp rU1_in rU2_cur secFwd idx b₁ zNext₁ h1Out
+    let a₂ := finishSimIVCStep pp rU1_in rU2_cur secFwd idx b₂ zNext₂ h1Out
+    a₁.1 = a₂.1 ∧ a₁.2.1 = a₂.2.1 ∧ a₁.2.2.1 = a₂.2.2.1 := by
+  simp only [finishSimIVCStep, hbW1, hbT1, hbW2, hbN2, and_self]
+
+private lemma list_range_succ_cons : ∀ k : Nat, List.range (k + 1) = 0 :: (List.range k).map (· + 1)
+  | 0 => rfl
+  | k + 1 => by
+      conv_lhs => rw [List.range_succ, list_range_succ_cons k]
+      rw [List.range_succ, List.map_append, List.map_singleton]
+      rfl
+
+private lemma hybridStep_foldl_eq {arity : Nat} {UserH : Type}
+    (pp : PublicParams arity UserH) (extraSteps : Nat)
+    (traj : Nat → Vector VestaFp arity) (t : Fin extraSteps)
+    (useReal : Bool) (blinds : Vector BlindingSchedule (extraSteps + 1)) (rSalt : VestaFp) :
+    let blinds' := blinds.set t.val { blinds[t.val] with rNext1 := rSalt }
+    let initAcc := (Pallas.RelaxedR1CSInstance.default 2, Vesta.RelaxedR1CSInstance.default 2,
+      Vesta.R1CSInstance.ofCycleInstance (defaultCycleR1CSInstance 2 4),
+      traj 0, VestaFp.zero, PallasFp.zero)
+    let simFn (bs : Vector BlindingSchedule (extraSteps + 1)) (stFn : Nat → Vector VestaFp arity) :=
+      fun (a : Pallas.RelaxedR1CSInstance × Vesta.RelaxedR1CSInstance × Vesta.R1CSInstance ×
+          Vector VestaFp arity × VestaFp × PallasFp) idx =>
+        let b := bs.toArray.getD idx {}
+        let (rU1_in, rU2_cur, secFwd) := prepareSimIVCStep pp a.1 a.2.1 a.2.2.1 idx b
+        let zNext := stFn (idx + 1)
+        let h1Out := ivcHashPrimary pp.digest.primary (idx + 1) (traj 0) zNext
+          rU2_cur.toCycleInstance b.rNext1
+        finishSimIVCStep pp rU1_in rU2_cur secFwd idx b zNext h1Out
+    (List.range (extraSteps + 1)).foldl
+      (simFn blinds' (hybridState traj (if useReal then t.val else t.val + 1))) initAcc =
+    (let preAcc := (List.range t.val).foldl (simFn blinds (fun _ => traj 0)) initAcc
+     let bt := blinds[t.val]'(Nat.lt_succ_of_lt t.isLt)
+     let (rU1_in, rU2_cur, secFwd) := prepareSimIVCStep pp preAcc.1 preAcc.2.1 preAcc.2.2.1 t.val bt
+     let h1Out := ivcHashPrimary pp.digest.primary (t.val + 1) (traj 0)
+       (if useReal then traj (t.val + 1) else traj 0) rU2_cur.toCycleInstance rSalt
+     let midAcc := finishSimIVCStep pp rU1_in rU2_cur secFwd t.val bt (traj 0) h1Out
+     (List.range (extraSteps - t.val)).foldl
+       (fun a offset => simFn blinds traj a (t.val + 1 + offset)) midAcc) := by
+  intro blinds' initAcc simFn
+  have hSplit := list_range_split (extraSteps + 1) t.val (Nat.lt_succ_of_lt t.isLt)
+  have hLen : extraSteps + 1 - 1 - t.val = extraSteps - t.val := by omega
+  rw [hLen] at hSplit
+  rw [hSplit, List.foldl_append, List.foldl_append]
+  have hPreEq :
+      (List.range t.val).foldl
+        (simFn blinds' (hybridState traj (if useReal then t.val else t.val + 1))) initAcc =
+      (List.range t.val).foldl (simFn blinds (fun _ => traj 0)) initAcc := by
+    refine list_foldl_congr_mem _ _ _ _ fun idx hidx a => ?_
+    rw [List.mem_range] at hidx
+    have hne : idx ≠ t.val := by omega
+    have hget : blinds'.toArray.getD idx {} = blinds.toArray.getD idx {} := by
+      dsimp only [blinds']
+      rw [vector_set_toArray_getD blinds (Nat.lt_succ_of_lt t.isLt)]
+      simp only [hne, ite_false]
+    have hst : hybridState traj (if useReal then t.val else t.val + 1) (idx + 1) = traj 0 := by
+      cases useReal <;> simp [hybridState, show idx + 1 ≤ t.val by omega, show idx + 1 ≤ t.val + 1 by omega]
+    dsimp only [simFn]
+    rw [hget, hst]
+  rw [hPreEq]
+  set preAcc := (List.range t.val).foldl (simFn blinds (fun _ => traj 0)) initAcc
+  simp only [List.foldl_cons, List.foldl_nil]
+  set bt := blinds[t.val]'(Nat.lt_succ_of_lt t.isLt)
+  have hgetT : blinds'.toArray.getD t.val {} = { bt with rNext1 := rSalt } := by
+    dsimp only [blinds', bt]
+    rw [vector_set_toArray_getD blinds (Nat.lt_succ_of_lt t.isLt)]
+    simp
+  have hprepT :
+      prepareSimIVCStep pp preAcc.1 preAcc.2.1 preAcc.2.2.1 t.val { bt with rNext1 := rSalt } =
+      prepareSimIVCStep pp preAcc.1 preAcc.2.1 preAcc.2.2.1 t.val bt := by
+    cases hz : (t.val == 0) <;> simp [prepareSimIVCStep, hz]
+  have hstT :
+      hybridState traj (if useReal then t.val else t.val + 1) (t.val + 1) =
+        if useReal then traj (t.val + 1) else traj 0 := by
+    cases useReal <;> simp [hybridState]
+  have hremPos : ∃ m, extraSteps - t.val = m + 1 :=
+    ⟨extraSteps - t.val - 1, by have := t.isLt; omega⟩
+  rcases hremPos with ⟨m, hm⟩
+  rw [hm]
+  have hSufMem : ∀ (xs : List Nat) acc,
+      (∀ o ∈ xs, t.val + 1 + o ≠ t.val ∧ t.val + 1 + o + 1 > t.val + 1) →
+      (xs.map (fun o => t.val + 1 + o)).foldl
+        (simFn blinds' (hybridState traj (if useReal then t.val else t.val + 1))) acc =
+      xs.foldl (fun a offset => simFn blinds traj a (t.val + 1 + offset)) acc := by
+    intro xs acc hxs
+    rw [List.foldl_map]
+    refine list_foldl_congr_mem _ _ _ _ fun x hx a => ?_
+    have ⟨hne, _⟩ := hxs x hx
+    have hget : blinds'.toArray.getD (t.val + 1 + x) {} =
+        blinds.toArray.getD (t.val + 1 + x) {} := by
+      dsimp only [blinds']
+      rw [vector_set_toArray_getD blinds (Nat.lt_succ_of_lt t.isLt)]
+      simp only [hne, ite_false]
+    have hst : hybridState traj (if useReal then t.val else t.val + 1) (t.val + 1 + x + 1) =
+        traj (t.val + 1 + x + 1) := by
+      cases useReal <;> simp [hybridState, show ¬ (t.val + 1 + x + 1 ≤ t.val) by omega,
+        show ¬ (t.val + 1 + x + 1 ≤ t.val + 1) by omega]
+    dsimp only [simFn]
+    rw [hget, hst]
+  rw [list_range_succ_cons m, List.map_cons, List.foldl_cons, List.foldl_cons]
+  set pRes := prepareSimIVCStep pp preAcc.1 preAcc.2.1 preAcc.2.2.1 t.val bt
+  set h1Val := ivcHashPrimary pp.digest.primary (t.val + 1) (traj 0)
+    (if useReal then traj (t.val + 1) else traj 0) pRes.2.1.toCycleInstance rSalt
+  have hAccL :
+      simFn blinds' (hybridState traj (if useReal then t.val else t.val + 1)) preAcc t.val =
+      finishSimIVCStep pp pRes.1 pRes.2.1 pRes.2.2 t.val { bt with rNext1 := rSalt }
+        (if useReal then traj (t.val + 1) else traj 0) h1Val := by
+    dsimp only [simFn]
+    rw [hgetT, hprepT, hstT]
+  rw [hAccL]
+  have hFst3 := finishSimIVCStep_fst3_congr pp pRes.1 pRes.2.1 pRes.2.2 t.val
+    { bt with rNext1 := rSalt } bt (if useReal then traj (t.val + 1) else traj 0) (traj 0)
+    h1Val rfl rfl rfl rfl
+  have hFirst :
+      simFn blinds' (hybridState traj (if useReal then t.val else t.val + 1))
+        (finishSimIVCStep pp pRes.1 pRes.2.1 pRes.2.2 t.val { bt with rNext1 := rSalt }
+          (if useReal then traj (t.val + 1) else traj 0) h1Val)
+        (t.val + 1 + 0) =
+      simFn blinds traj
+        (finishSimIVCStep pp pRes.1 pRes.2.1 pRes.2.2 t.val bt (traj 0) h1Val)
+        (t.val + 1 + 0) := by
+    have hne : t.val + 1 + 0 ≠ t.val := by omega
+    have hget0 : blinds'.toArray.getD (t.val + 1 + 0) {} = blinds.toArray.getD (t.val + 1 + 0) {} := by
+      dsimp only [blinds']
+      rw [vector_set_toArray_getD blinds (Nat.lt_succ_of_lt t.isLt)]
+      simp only [hne, ite_false]
+    have hst0 : hybridState traj (if useReal then t.val else t.val + 1) (t.val + 1 + 0 + 1) =
+        traj (t.val + 1 + 0 + 1) := by
+      cases useReal <;> simp [hybridState]
+    dsimp only [simFn]
+    rw [hget0, hst0, hFst3.1, hFst3.2.1, hFst3.2.2]
+  rw [Nat.add_zero] at hFirst ⊢
+  rw [hFirst]
+  exact hSufMem ((List.range m).map (· + 1)) _ (fun o ho => by
+    rw [List.mem_map] at ho
+    rcases ho with ⟨k, -, rfl⟩
+    omega)
 
 /-- **Layer B — End-to-End 2-Stage Adaptive Cycle-Boundary Zero-Knowledge of `CompressedSNARK`
 (`D19` Layer B, `D28`, `G2`, `G3`, `Finding 9`, `Finding 10`, `Finding 11`)**:
@@ -1186,7 +3973,402 @@ theorem compressedSNARK_endToEnd_rom_zk {C : Type u} {arity : Nat} {UserH State 
         ∑ t : Fin extraSteps,
           saltedPrimaryHashHidingAdvantage
             (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) := by
-  sorry
+  intro roImpl realGame simGame
+  have ⟨hPed1, hPed2, _, _⟩ := validZK_pedersen hComp hGen
+  let isValidTarget (recSnark : RecursiveSNARK arity) : Bool :=
+    (Classical.propDecidable
+      (RecursiveSNARK.verify pp recSnark recSnark.i recSnark.z0 = .ok recSnark.zi ∧
+       recSnark.rU2.u.toNat + 2 ^ nifsChallBits < min Pasta.p Pasta.q)).decide
+  let adv₁' : OracleComp (unifSpec + NovaROSpec)
+      (RecursiveSNARK arity × Option ((Nat → Vector VestaFp arity) × State)) := do
+    let (traj, advs, st) ← adv₁
+    if !isValidWitness traj advs then
+      pure (dummyRecSnark arity, none)
+    else
+      let blinds ← liftM (BlindingSchedule.uniformVec (extraSteps + 1))
+      match RecursiveSNARK.proveSteps pp (traj 0) advs
+              (fun j => blinds.toArray.getD j {}) extraSteps with
+      | .error _ => pure (dummyRecSnark arity, none)
+      | .ok recSnark => pure (recSnark, some (traj, st))
+  let adv₂' (prf : CompressedSNARK arity)
+      (st? : Option ((Nat → Vector VestaFp arity) × State)) :
+      OracleComp (unifSpec + NovaROSpec) Bool :=
+    match st? with
+    | none => pure false
+    | some (_, st) => adv₂ prf st
+  have hQ₁' : IsROQueryBound adv₁' Q₁ := by
+    rw [show Q₁ = Q₁ + 0 from rfl]
+    dsimp only [adv₁']
+    refine OracleComp.isQueryBoundP_bind hQ₁ ?_
+    rintro ⟨traj, advs, _⟩ _
+    by_cases hVw : isValidWitness traj advs = true
+    · simp only [hVw, Bool.not_true]
+      rw [show (0 : Nat) = 0 + 0 from rfl]
+      refine OracleComp.isQueryBoundP_bind
+        (OracleComp.isQueryBoundP_liftM_isRight (BlindingSchedule.uniformVec (extraSteps + 1)))
+        fun blinds _ => ?_
+      cases RecursiveSNARK.proveSteps pp (traj 0) advs
+          (fun j => blinds.toArray.getD j {}) extraSteps <;>
+        exact OracleComp.isQueryBoundP_pure _ _ 0
+    · simp only [Bool.eq_false_iff.mpr hVw, Bool.not_false, ite_true]
+      exact OracleComp.isQueryBoundP_pure _ _ 0
+  have hQ₂' : ∀ prf st?, IsROQueryBound (adv₂' prf st?) Q₂ := by
+    intro prf st?
+    cases st? with
+    | none => exact OracleComp.isQueryBoundP_pure _ false Q₂
+    | some p => exact hQ₂ prf p.2
+  have hLayerA :=
+    compressedSNARK_layerA_rom_zk (α := Bool) hGen hUP hUV harity Q₁ Q₂ adv₁' adv₂' hQ₁' hQ₂'
+  let layerAReal : ProbComp (Option Bool) := do
+    let ((recSnark, st'), cache₁) ← (simulateQ roImpl adv₁').run ∅
+    if !isValidTarget recSnark then pure none
+    else
+      let rand ← CompressRandomness.uniform pp.shapePrimary pp.shapeSecondary
+      (simulateQ roImpl do
+        let prfRes ← liftM (romProveCompressedSNARKFull pp recSnark rand)
+        match prfRes with
+        | .ok prf => some <$> adv₂' prf st'
+        | .error _ => pure none).run' cache₁
+  let layerASim : ProbComp (Option Bool) := do
+    let ((recSnark, st'), cache₁) ← (simulateQ roImpl adv₁').run ∅
+    if !isValidTarget recSnark then pure none
+    else
+      let (prf, progCache) ← simCompressedLayerA pp recSnark.i recSnark.z0 recSnark.zi
+        recSnark.rU1 recSnark.rU2 recSnark.l_u2 recSnark.ri1 recSnark.ri2 cache₁
+      some <$> (simulateQ roImpl (adv₂' prf st')).run' progCache
+  let simWithRealHeaderGame : ProbComp Bool := do
+    let ((traj, advs, st), cache₁) ← (simulateQ roImpl adv₁).run ∅
+    if !isValidWitness traj advs then pure false
+    else
+      let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
+      match RecursiveSNARK.proveSteps pp (traj 0) advs
+              (fun j => blinds.toArray.getD j {}) extraSteps with
+      | .error _ => pure false
+      | .ok recSnark =>
+          let (prf, progCache) ← simCompressedLayerA pp (extraSteps + 1) (traj 0) recSnark.zi
+            recSnark.rU1 recSnark.rU2 recSnark.l_u2 recSnark.ri1 recSnark.ri2 cache₁
+          (simulateQ roImpl (adv₂ prf st)).run' progCache
+  have hAdv₁Run :
+      (simulateQ roImpl adv₁').run ∅ = (do
+        let ((traj, advs, st), cache₁) ← (simulateQ roImpl adv₁).run ∅
+        if !isValidWitness traj advs then
+          pure ((dummyRecSnark arity, none), cache₁)
+        else
+          let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
+          match RecursiveSNARK.proveSteps pp (traj 0) advs
+                  (fun j => blinds.toArray.getD j {}) extraSteps with
+          | .error _ => pure ((dummyRecSnark arity, none), cache₁)
+          | .ok recSnark => pure ((recSnark, some (traj, st)), cache₁)) := by
+    dsimp only [adv₁']
+    rw [simulateQ_bind, StateT.run_bind]
+    refine bind_congr ?_
+    rintro ⟨⟨traj, advs, st⟩, cache₁⟩
+    by_cases hVw : isValidWitness traj advs = true
+    · simp only [hVw, Bool.not_true, Bool.false_eq_true, ite_false, simulateQ_bind,
+        StateT.run_bind]
+      dsimp only [roImpl]
+      rw [novaROImpl_liftM_run, bind_map_left]
+      exact bind_congr fun blinds => by
+        cases RecursiveSNARK.proveSteps pp (traj 0) advs
+            (fun j => blinds.toArray.getD j {}) extraSteps <;> simp
+    · simp [Bool.eq_false_iff.mpr hVw]
+  have hDummyBad : isValidTarget (dummyRecSnark arity) = false := by
+    dsimp only [isValidTarget]
+    rw [@decide_eq_false_iff_not _ (Classical.propDecidable _)]
+    intro ⟨hver, _⟩
+    exact dummyRecSnark_verify_ne_ok pp _ hver
+  have hProveOkTarget : ∀ traj advs (blinds : Vector BlindingSchedule (extraSteps + 1)),
+      isValidWitness traj advs = true →
+      ∃ recSnark,
+        RecursiveSNARK.proveSteps pp (traj 0) advs (fun j => blinds.toArray.getD j {}) extraSteps =
+          .ok recSnark ∧
+        recSnark.zi = traj (extraSteps + 1) ∧
+        IVCInvariant stepSpec pp (traj 0) (extraSteps + 1) recSnark ∧
+        isValidTarget recSnark = true := by
+    intro traj advs blinds hVw
+    obtain ⟨hPre, hExact⟩ := hValid traj advs hVw
+    obtain ⟨recSnark, hOk, hZi, hInv, hVer, _⟩ :=
+      RecursiveSNARK.proveSteps_complete_exact hComp hStep hPed1 hPed2 traj advs
+        (fun j => blinds.toArray.getD j {}) extraSteps hPre hExact hNoWrap
+    refine ⟨recSnark, hOk, hZi, hInv, ?_⟩
+    dsimp only [isValidTarget]
+    rw [@decide_eq_true_iff _ (Classical.propDecidable _)]
+    refine ⟨by rw [hInv.step_eq, hInv.z0_eq, hZi]; exact hVer, ?_⟩
+    have hu := hInv.rU2_u_le
+    simp only [Nat.add_sub_cancel] at hu
+    have hmul : extraSteps * 2 ^ nifsChallBits + 2 ^ nifsChallBits =
+        (extraSteps + 1) * 2 ^ nifsChallBits := by ring
+    omega
+  have hRealMapEq : ((·.getD false) <$> layerAReal) = realGame := by
+    dsimp only [layerAReal, realGame]
+    rw [hAdv₁Run, map_bind, bind_assoc]
+    refine bind_congr ?_
+    rintro ⟨⟨traj, advs, st⟩, cache₁⟩
+    by_cases hVw : isValidWitness traj advs = true
+    · simp only [hVw, Bool.not_true, Bool.false_eq_true, ite_false, bind_assoc]
+      refine bind_congr fun blinds => ?_
+      obtain ⟨recSnark, hOk, _, _, hTgt⟩ := hProveOkTarget traj advs blinds hVw
+      rw [hOk]
+      simp only [hTgt, Bool.not_true, Bool.false_eq_true, ite_false, pure_bind, map_bind]
+      refine bind_congr fun rand => ?_
+      rw [novaROImpl_run'_map]
+      refine congrArg (fun x => (simulateQ roImpl x).run' cache₁) ?_
+      simp only [map_bind]
+      refine bind_congr (m := OracleComp (unifSpec + NovaROSpec)) fun prfRes => ?_
+      cases prfRes with
+      | error _ => simp
+      | ok prf =>
+          change (Option.getD · false) <$> (some <$> adv₂ prf st) = adv₂ prf st
+          simp
+    · simp [Bool.eq_false_iff.mpr hVw, hDummyBad]
+  have hSimMapEq : ((·.getD false) <$> layerASim) = simWithRealHeaderGame := by
+    dsimp only [layerASim, simWithRealHeaderGame]
+    rw [hAdv₁Run, map_bind, bind_assoc]
+    refine bind_congr ?_
+    rintro ⟨⟨traj, advs, st⟩, cache₁⟩
+    by_cases hVw : isValidWitness traj advs = true
+    · simp only [hVw, Bool.not_true, Bool.false_eq_true, ite_false, bind_assoc]
+      refine bind_congr fun blinds => ?_
+      obtain ⟨recSnark, hOk, _, hInv, hTgt⟩ := hProveOkTarget traj advs blinds hVw
+      rw [hOk]
+      simp only [hTgt, Bool.not_true, Bool.false_eq_true, ite_false, hInv.step_eq, hInv.z0_eq,
+        pure_bind, map_bind]
+      refine bind_congr fun ⟨prf, progCache⟩ => ?_
+      change (Option.getD · false) <$> (some <$> (simulateQ roImpl (adv₂ prf st)).run' progCache) = _
+      simp only [Functor.map_map, Option.getD_some]
+      exact id_map _
+    · simp [Bool.eq_false_iff.mpr hVw, hDummyBad]
+  have hLayerABound : discreteETVDist realGame simWithRealHeaderGame ≤ layerAROMZKBound pp Q₁ Q₂ := by
+    rw [← hRealMapEq, ← hSimMapEq]
+    exact le_trans (discreteETVDist_map_le layerAReal layerASim (·.getD false)) hLayerA
+  let hybridGame (k : Nat) : ProbComp Bool := do
+    let ((traj, advs, st), cache₁) ← (simulateQ roImpl adv₁).run ∅
+    if !isValidWitness traj advs then pure false
+    else
+      let hdr ← simIVCHeaderWithStates pp extraSteps (traj 0) (hybridState traj k)
+      let (prf, progCache) ← simCompressedLayerA pp (extraSteps + 1) (traj 0) hdr.zi
+        hdr.rU1 hdr.rU2 hdr.l_u2 hdr.ri1 hdr.ri2 cache₁
+      (simulateQ roImpl (adv₂ prf st)).run' progCache
+  have hHyb0 : simWithRealHeaderGame =ᵈ hybridGame 0 := by
+    dsimp only [simWithRealHeaderGame, hybridGame]
+    refine EvalDistEq.bind_right _ fun ((traj, advs, st), cache₁) => ?_
+    by_cases hVw : isValidWitness traj advs = true
+    · simp only [hVw, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      obtain ⟨hPre, hExact⟩ := hValid traj advs hVw
+      let cont : Option (PublicIVCHeader arity) → ProbComp Bool := fun
+        | none => pure false
+        | some hdr => do
+            let (prf, progCache) ← simCompressedLayerA pp (extraSteps + 1) (traj 0) hdr.zi
+              hdr.rU1 hdr.rU2 hdr.l_u2 hdr.ri1 hdr.ri2 cache₁
+            (simulateQ roImpl (adv₂ prf st)).run' progCache
+      have hDropNifs :
+          (do
+            let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
+            match RecursiveSNARK.proveSteps pp (traj 0) advs
+                    (fun j => blinds.toArray.getD j {}) extraSteps with
+            | .error _ => pure false
+            | .ok recSnark =>
+                let (prf, progCache) ← simCompressedLayerA pp (extraSteps + 1) (traj 0) recSnark.zi
+                  recSnark.rU1 recSnark.rU2 recSnark.l_u2 recSnark.ri1 recSnark.ri2 cache₁
+                (simulateQ roImpl (adv₂ prf st)).run' progCache) =ᵈ
+          (do
+            let hdr? ← (do
+              let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
+              let rTnifsU2 ← $ᵗ PallasFp
+              let res : Except String (PublicIVCHeader arity) := do
+                let recSnark ← RecursiveSNARK.proveSteps pp (traj 0) advs
+                  (fun j => blinds.toArray.getD j {}) extraSteps
+                let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+                  pp.ckSecondary recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rTnifsU2
+                pure (PublicIVCHeader.mk recSnark.rU1 recSnark.rU2 recSnark.l_u2 nifsU2
+                      recSnark.zi recSnark.ri1 recSnark.ri2)
+              pure res.toOption)
+            cont hdr?) := by
+        have hAssoc :
+            (do
+              let hdr? ← (do
+                let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
+                let rTnifsU2 ← $ᵗ PallasFp
+                let res : Except String (PublicIVCHeader arity) := do
+                  let recSnark ← RecursiveSNARK.proveSteps pp (traj 0) advs
+                    (fun j => blinds.toArray.getD j {}) extraSteps
+                  let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+                    pp.ckSecondary recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rTnifsU2
+                  pure (PublicIVCHeader.mk recSnark.rU1 recSnark.rU2 recSnark.l_u2 nifsU2
+                        recSnark.zi recSnark.ri1 recSnark.ri2)
+                pure res.toOption)
+              cont hdr?) =
+            (do
+              let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
+              let rTnifsU2 ← $ᵗ PallasFp
+              cont ((do
+                let recSnark ← RecursiveSNARK.proveSteps pp (traj 0) advs
+                  (fun j => blinds.toArray.getD j {}) extraSteps
+                let (nifsU2, _, _) ← Vesta.NIFS.proveChecked pp.digest.primary pp.shapeSecondary
+                  pp.ckSecondary recSnark.rU2 recSnark.rW2 recSnark.l_u2 recSnark.l_w2 rTnifsU2
+                pure (PublicIVCHeader.mk recSnark.rU1 recSnark.rU2 recSnark.l_u2 nifsU2
+                      recSnark.zi recSnark.ri1 recSnark.ri2) : Except String (PublicIVCHeader arity)).toOption)) := by
+          simp only [bind_assoc, pure_bind]
+        rw [hAssoc]
+        refine EvalDistEq.bind_right _ fun blinds => ?_
+        obtain ⟨recSnark, hOk, _, hInv, _⟩ := hProveOkTarget traj advs blinds hVw
+        rw [hOk]
+        refine (EvalDistEq.bind_const ($ᵗ PallasFp) _).symm.trans ?_
+        refine EvalDistEq.bind_right _ fun rTnifsU2 => ?_
+        have hnifs := ivcInvariant_nifsU2_proveChecked_ok hComp hPed2 hInv rTnifsU2
+        simp only [except_ok_bind, hnifs, Except.toOption]
+        dsimp only [cont]
+        simp only [StateT.run'_eq]
+        exact EvalDistEq.refl _
+      have hHiding := (ivcHeader_witness_perfectlyHiding hComp hStep hGen traj advs extraSteps
+        hPre hExact hNoWrap).1
+      have hHyb0State :
+          simIVCHeaderWithStates pp extraSteps (traj 0) traj =
+          simIVCHeaderWithStates pp extraSteps (traj 0) (hybridState traj 0) :=
+        simIVCHeaderWithStates_congr pp extraSteps (traj 0) _ _ fun idx _ => by simp [hybridState]
+      refine (hDropNifs.trans (EvalDistEq.bind_left hHiding cont)).trans ?_
+      simp only [map_eq_bind_pure_comp, bind_assoc, cont, hHyb0State]
+      exact EvalDistEq.refl _
+    · simp [Bool.eq_false_iff.mpr hVw]
+  have hHybRed : ∀ (t : Fin extraSteps) (useReal : Bool),
+      hybridGame (if useReal then t.val else t.val + 1) =ᵈ
+        saltedPrimaryHashGame useReal (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) := by
+    intro t useReal
+    dsimp only [hybridGame, saltedPrimaryHashGame, layerBHashReduction]
+    simp only [bind_assoc]
+    refine EvalDistEq.bind_right _ ?_
+    rintro ⟨⟨traj, advs, st⟩, cache₁⟩
+    by_cases hVw : isValidWitness traj advs = true
+    · simp only [hVw, Bool.not_true, Bool.false_eq_true, ite_false, bind_assoc, pure_bind]
+      have hDropTop :
+          (do
+            let hdr ← simIVCHeaderWithStates pp extraSteps (traj 0)
+              (hybridState traj (if useReal then t.val else t.val + 1))
+            let (prf, progCache) ← simCompressedLayerA pp (extraSteps + 1) (traj 0) hdr.zi
+              hdr.rU1 hdr.rU2 hdr.l_u2 hdr.ri1 hdr.ri2 cache₁
+            (simulateQ roImpl (adv₂ prf st)).run' progCache) =ᵈ
+          (do
+            let blinds ← BlindingSchedule.uniformVec (extraSteps + 1)
+            let (rU1F, rU2F, lu2F, zF, ri1F, ri2F) :=
+              (List.range (extraSteps + 1)).foldl
+                (fun (rU1, rU2, l_u2, _, _, _) idx =>
+                  let b := blinds.toArray.getD idx {}
+                  let (rU1_in, rU2_cur, secFwd) := prepareSimIVCStep pp rU1 rU2 l_u2 idx b
+                  let zNext := hybridState traj (if useReal then t.val else t.val + 1) (idx + 1)
+                  let h1Out := ivcHashPrimary pp.digest.primary (idx + 1) (traj 0) zNext
+                    rU2_cur.toCycleInstance b.rNext1
+                  finishSimIVCStep pp rU1_in rU2_cur secFwd idx b zNext h1Out)
+                (Pallas.RelaxedR1CSInstance.default 2, Vesta.RelaxedR1CSInstance.default 2,
+                  Vesta.R1CSInstance.ofCycleInstance (defaultCycleR1CSInstance 2 4),
+                  traj 0, VestaFp.zero, PallasFp.zero)
+            let (prf, progCache) ← simCompressedLayerA pp (extraSteps + 1) (traj 0) zF
+              rU1F rU2F lu2F ri1F ri2F cache₁
+            (simulateQ roImpl (adv₂ prf st)).run' progCache) := by
+        dsimp only [simIVCHeaderWithStates]
+        simp only [bind_assoc, pure_bind]
+        refine EvalDistEq.bind_right _ fun blinds => ?_
+        exact EvalDistEq.bind_const ($ᵗ PallasFp) _
+      refine hDropTop.trans ?_
+      have hRep := uniformVec_replace_rNext1 (extraSteps + 1) t.val (Nat.lt_succ_of_lt t.isLt)
+      refine (EvalDistEq.bind_left hRep _).symm.trans ?_
+      simp only [bind_assoc, pure_bind]
+      refine EvalDistEq.bind_right _ fun blinds => ?_
+      refine EvalDistEq.bind_right _ fun rSalt => ?_
+      have hFold := hybridStep_foldl_eq pp extraSteps traj t useReal blinds rSalt
+      dsimp only at hFold
+      rw [hFold]
+    · simp only [Bool.eq_false_iff.mpr hVw, Bool.not_false, ite_true]
+      exact (EvalDistEq.bind_const ($ᵗ VestaFp) _).symm
+  have hHybDist : ∀ t : Fin extraSteps,
+      discreteETVDist (hybridGame t.val) (hybridGame (t.val + 1)) =
+        saltedPrimaryHashHidingAdvantage
+          (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) := fun t => by
+    dsimp only [saltedPrimaryHashHidingAdvantage]
+    exact discreteETVDist_congr_evalDistEq (hHybRed t true) (hHybRed t false)
+  have hTriHyb : ∀ k ≤ extraSteps,
+      discreteETVDist (hybridGame 0) (hybridGame k) ≤
+        ∑ t : Fin extraSteps, if t.val < k then
+          saltedPrimaryHashHidingAdvantage
+            (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) else 0 := by
+    intro k hk
+    induction k with
+    | zero =>
+        simp [discreteETVDist, measureETVDist_self]
+    | succ k ih =>
+        have hkLt : k < extraSteps := hk
+        let tk : Fin extraSteps := ⟨k, hkLt⟩
+        have hStepK := hHybDist tk
+        have hTri := discreteETVDist_triangle (hybridGame 0) (hybridGame k) (hybridGame (k + 1))
+        have hSum :
+            (∑ t : Fin extraSteps, if t.val < k + 1 then
+              saltedPrimaryHashHidingAdvantage
+                (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) else 0) =
+            (∑ t : Fin extraSteps, if t.val < k then
+              saltedPrimaryHashHidingAdvantage
+                (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) else 0) +
+              saltedPrimaryHashHidingAdvantage
+                (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ tk) := by
+          have hSplitFin : ∀ t : Fin extraSteps,
+              (if t.val < k + 1 then
+                saltedPrimaryHashHidingAdvantage
+                  (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) else 0) =
+              (if t.val < k then
+                saltedPrimaryHashHidingAdvantage
+                  (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) else 0) +
+              (if t = tk then
+                saltedPrimaryHashHidingAdvantage
+                  (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) else 0) := by
+            intro t
+            by_cases htk : t = tk
+            · subst htk; simp [tk]
+            · have hne : t.val ≠ k := fun h => htk (Fin.ext h)
+              have hiff : t.val < k + 1 ↔ t.val < k := by omega
+              simp [htk, hiff]
+          simp_rw [hSplitFin, Finset.sum_add_distrib, Finset.sum_ite_eq', Finset.mem_univ,
+            ite_true]
+        rw [hSum]
+        exact le_trans hTri (add_le_add (ih (Nat.le_of_lt hkLt)) hStepK.le)
+  have hHybSum :
+      discreteETVDist (hybridGame 0) (hybridGame extraSteps) ≤
+        ∑ t : Fin extraSteps,
+          saltedPrimaryHashHidingAdvantage
+            (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) := by
+    have h := hTriHyb extraSteps le_rfl
+    simpa [Fin.isLt] using h
+  have hSimEq : hybridGame extraSteps = simGame := by
+    dsimp only [hybridGame, simGame]
+    refine bind_congr ?_
+    rintro ⟨⟨traj, advs, st⟩, cache₁⟩
+    by_cases hVw : isValidWitness traj advs = true
+    · simp only [hVw, Bool.not_true, Bool.false_eq_true, ite_false]
+      have hHdrEq :
+          simIVCHeaderWithStates pp extraSteps (traj 0) (hybridState traj extraSteps) =
+          simIVCHeader pp extraSteps (traj 0) (traj (extraSteps + 1)) := by
+        dsimp only [simIVCHeader]
+        refine simIVCHeaderWithStates_congr pp extraSteps (traj 0) _ _ fun idx hidx => ?_
+        by_cases he : idx = extraSteps
+        · subst he; simp [hybridState]
+        · have hbeq : (idx + 1 == extraSteps + 1) = false := beq_false_of_ne (by omega)
+          simp [hybridState, show idx + 1 ≤ extraSteps by omega, hbeq]
+      dsimp only [simCompressedIVC]
+      rw [hHdrEq]
+      simp only [bind_assoc]
+    · simp [Bool.eq_false_iff.mpr hVw]
+  calc discreteETVDist realGame simGame
+      ≤ discreteETVDist realGame simWithRealHeaderGame +
+          discreteETVDist simWithRealHeaderGame simGame :=
+        discreteETVDist_triangle realGame simWithRealHeaderGame simGame
+    _ ≤ layerAROMZKBound pp Q₁ Q₂ +
+          (discreteETVDist simWithRealHeaderGame (hybridGame 0) +
+           discreteETVDist (hybridGame 0) simGame) :=
+        add_le_add hLayerABound (discreteETVDist_triangle _ _ _)
+    _ = layerAROMZKBound pp Q₁ Q₂ + discreteETVDist (hybridGame 0) (hybridGame extraSteps) := by
+        rw [discreteETVDist_eq_zero_of_evalDistEq hHyb0, zero_add, hSimEq]
+    _ ≤ layerAROMZKBound pp Q₁ Q₂ +
+          ∑ t : Fin extraSteps,
+            saltedPrimaryHashHidingAdvantage
+              (layerBHashReduction pp extraSteps isValidWitness adv₁ adv₂ t) :=
+        add_le_add le_rfl hHybSum
 
 end BellaNova.Nova.Protocol
 
